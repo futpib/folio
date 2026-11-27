@@ -55,14 +55,14 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     add_commands(sub)
     sub.add_parser("connections", help="list connections, capabilities and freshness")
-    read = sub.add_parser("read", help="read collected data without contacting the provider")
+    read = sub.add_parser("read", help="read collected data or fetch a live provider resource")
     read.add_argument("connection")
     read.add_argument("resource")
     read.add_argument("--since")
     read.add_argument("--limit", type=int, default=100)
     read.add_argument("--offset", type=int, default=0)
     read.add_argument(
-        "--live", action="store_true", help="fetch one native provider page; caller owns pagination"
+        "--live", action="store_true", help="fetch a native provider snapshot or history page"
     )
     read.add_argument("--market", choices=["spot", "usdm", "coinm", "portfolio"])
     read.add_argument("--symbol")
@@ -184,7 +184,10 @@ def main():
                 return
             elif args.command == "read":
                 connection = settings.connection(args.connection)
-                if args.resource not in connection.resources:
+                resources = connection.live_resources if args.live else connection.resources
+                if args.resource not in resources:
+                    if args.resource in connection.live_resources:
+                        parser.error("this resource requires --live")
                     parser.error("unsupported resource; see 'folio connections'")
                 if args.live:
                     from .live import LiveReadRequest

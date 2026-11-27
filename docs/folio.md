@@ -24,6 +24,7 @@ remain supported.
   Futures balances, open positions, trades, and income including funding fees,
   commissions and realized P&L. Uses signed REST API reads with Ed25519, RSA or HMAC credentials
   read from `.env.local` or requested through Zond when missing.
+  Live USD-M orders include regular and conditional open orders.
   See [Binance setup](#binance-spot-and-futures).
 - **Bank of Georgia personal banking:** browser collection of accounts,
   per-currency balances, and transactions in the internet banking page's date range.
@@ -635,11 +636,11 @@ UTC and includes undated records with `occurred_at: null` and
 `undated_included: true`, rather than silently dropping them. Money amounts are
 decimal strings paired with a currency code when the provider supplies one.
 
-## Single-page live reads
+## Live snapshots and single-page history reads
 
 `folio read CONNECTION RESOURCE --live` selects the adapter endpoint by resource
-and fetches one native data page. It does not queue a sync, follow pages, join
-responses or change settings and snapshots. The caller chooses pagination,
+and fetches a native snapshot or one history page. It does not queue a sync,
+follow pages or change settings and stored snapshots. The caller chooses pagination,
 aggregation and interpretation, including lot matching. Live response fields
 retain the provider's names; JSON decimal numbers become exact decimal strings.
 Cached `read` responses retain their existing normalized record format.
@@ -655,6 +656,8 @@ uv run folio read binance trades --live --market usdm --symbol ETHUSDT \
 uv run folio read binance trades --live --market usdm --symbol ETHUSDT \
   --since 2026-09-12 --until 2026-09-19
 uv run folio read binance positions --live --market usdm
+uv run folio read binance orders --live --market usdm --account-mode portfolio --verbose
+uv run folio read binance orders --live --market usdm --symbol UVXYUSDT
 uv run folio read binance balances --live --market portfolio
 uv run folio read binance income --live --market usdm --page 1 --limit 1000
 uv run folio read bog transactions --live --limit 25 --cursor '1,2'
@@ -677,10 +680,26 @@ page and does not certify lifetime-history coverage or remaining page count.
 
 Binance mode selection uses `--account-mode`, then connection settings, then a
 mode remembered by a successful sync for the same API key. When `auto` is still
-unknown, it makes one account-mode metadata lookup before the one data request.
+unknown, it makes one account-mode metadata lookup before the data request(s).
 It does not try alternative history endpoints or paginate automatically. Set a
-known mode explicitly to guarantee one Binance API request. Signing uses the
+known mode explicitly to skip the metadata lookup. Signing uses the
 same in-memory/local credentials and Zond fallback as `folio call`.
+
+Binance `orders` is live-only and currently supports USD-M. `folio connections`
+lists it under `live_resources`; `resources` continues to describe collected
+data. An orders read makes two signed GET requests, for regular and conditional
+open orders, under the same connection lock. Classic and Portfolio Margin Pro
+use `/fapi/v1/openOrders` and `/fapi/v1/openAlgoOrders`; Portfolio Margin uses
+`/papi/v1/um/openOrders` and `/papi/v1/um/algo/openAlgoOrders`. These are the
+[USD-M order APIs](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/trade)
+and [Portfolio Margin order APIs](https://developers.binance.com/en/docs/catalog/advanced-trading-derivatives-trading-portfolio-margin/api/rest-api/trade).
+Omit `--symbol` for all symbols, or provide it to filter both requests. History
+filters and custom limits are unsupported. `items` contains regular rows followed
+by conditional rows, preserving native fields including `orderId` versus `algoId`,
+prices, quantities, hedge sides and reduce-only flags. `scope.order_counts` gives
+each group's count; `next_cursor` and `page_full` are null. The two reads are
+sequential, not an atomic exchange snapshot; orders can change between them.
+If either request fails, the command fails and returns no partial items.
 
 BoG transactions use `--cursor` for the native sort cursor and support the
 captured API's date-bound fields. BoG accounts/balances return the same native
@@ -708,6 +727,15 @@ cursor before accessing credentials or the provider. A caller can invoke
 invocation. Lot reconstruction then runs in the caller's own process; it needs
 no additional remote execution authority. Keep arbitrary `folio call` smoke
 tests on individual command approvals.
+
+For all open USD-M Portfolio Margin orders, [binance-orders.zond](binance-orders.zond)
+provides the fixed resource command:
+
+```text
+rule binance-live-orders() {
+  run /usr/bin/uv run --no-sync --frozen --directory "$HOME/code/folio" folio read binance orders --live --market usdm --account-mode portfolio --verbose
+}
+```
 
 ## One-off API calls
 

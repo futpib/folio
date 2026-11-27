@@ -1,0 +1,3 @@
+rule binance-live-orders() {
+  run /usr/bin/uv run --no-sync --frozen --directory "$HOME/code/folio" folio read binance orders --live --market usdm --account-mode portfolio --verbose
+}

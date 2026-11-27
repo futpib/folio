@@ -104,6 +104,10 @@ class Connection:
     def resources(self) -> tuple[str, ...]:
         return RESOURCES[self.provider]
 
+    @property
+    def live_resources(self) -> tuple[str, ...]:
+        return (*self.resources, "orders") if self.provider == "binance" else self.resources
+
 
 @dataclass(frozen=True)
 class Settings:

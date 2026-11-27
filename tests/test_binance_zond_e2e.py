@@ -10,7 +10,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from binance_fixture import KEY, SECRET
+from binance_fixture import KEY, SECRET, order
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
 
@@ -99,8 +99,11 @@ history_days = 1
         with socket.socket(socket.AF_UNIX) as client:
             client.settimeout(5)
             client.connect(str(tmp_path / "run/admin.sock"))
+            stream = client.makefile("rb")
+            client.sendall(b'{"handshake":1,"protocols":[2],"capabilities":[]}\n')
+            assert json.loads(stream.readline())["protocol"] == 2
             client.sendall((json.dumps({"version": 1, "id": 1, "body": body}) + "\n").encode())
-            return json.loads(client.makefile("rb").readline())["body"]
+            return json.loads(stream.readline())["body"]
 
     def wait(predicate):
         for _ in range(200):
@@ -348,6 +351,18 @@ history_days = 1
                 positions = call("read", "binance", "positions")
                 assert len(positions["items"]) == 4
                 assert {p["account_mode"] for p in positions["items"]} == {mode}
+                orders = call(
+                    "read",
+                    "binance",
+                    "orders",
+                    "--live",
+                    "--market",
+                    "usdm",
+                    "--symbol",
+                    "UVXYUSDT",
+                )
+                assert orders["ok"] and orders["scope"]["account_mode"] == mode
+                assert orders["items"] == [order(), order(conditional=True)]
             zond = subprocess.Popen(
                 [ZONDD, "serve", "--config", str(zond_config)], stdout=log, stderr=log
             )

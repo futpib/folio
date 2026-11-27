@@ -192,3 +192,144 @@ def test_native_balance_objects_are_extracted_without_combining_markets(tmp_path
         assert result["items"][0]["crossWalletBalance"] == "23.724692060001"
         assert "totalWalletBalance" not in result["items"][0]
         assert "availableBalance" not in result["items"][0]
+
+
+@pytest.mark.parametrize(
+    "kind,mode,prefix,algo_prefix",
+    [
+        (None, "classic", "/fapi/v1", "/fapi/v1"),
+        ("PM_2", "portfolio", "/papi/v1/um", "/papi/v1/um/algo"),
+        ("PM_1", "portfolio_pro", "/fapi/v1", "/fapi/v1"),
+        ("PM_3", "portfolio_pro_span", "/fapi/v1", "/fapi/v1"),
+    ],
+)
+@pytest.mark.parametrize("automatic", [False, True])
+@pytest.mark.parametrize("symbol", [None, "UVXYUSDT"])
+def test_orders_include_regular_and_conditional_native_rows(
+    tmp_path, kind, mode, prefix, algo_prefix, automatic, symbol
+):
+    api = Api()
+    api.account_type = kind
+    app, _ = service(tmp_path, api)
+    with TestClient(app) as client:
+        filters = {"symbol": symbol} if symbol else {}
+        response = client.get(
+            "/v1/connections/binance/live/orders",
+            params={"market": "usdm", "account_mode": "auto" if automatic else mode, **filters},
+        )
+        assert response.status_code == 200, response.text
+        result = response.json()
+        regular = [r for r in api.orders if not symbol or r["symbol"] == symbol]
+        assert result["ok"] and result["items"] == regular + api.conditional_orders
+        assert result["items"][0]["orderId"] == result["items"][-1]["algoId"]
+        assert result["next_cursor"] is None and result["page_full"] is None
+        assert result["scope"] == {
+            "market": "usdm",
+            "account_mode": mode,
+            "filters": filters,
+            "pagination": "snapshot",
+            "order_counts": {"regular": len(regular), "conditional": 1},
+        }
+        assert api.requests == ([("/sapi/v1/portfolio/account", {})] if automatic else []) + [
+            (prefix + "/openOrders", filters),
+            (algo_prefix + "/openAlgoOrders", filters),
+        ]
+        logged = [r["fields"]["endpoint"] for r in result["logs"] if r["fields"].get("endpoint")]
+        assert any(url.endswith("/openOrders") for url in logged)
+        assert any(url.endswith("/openAlgoOrders") for url in logged)
+        capabilities = client.get("/v1/connections").json()[0]
+        assert "orders" in capabilities["live_resources"]
+        assert "orders" not in capabilities["resources"]
+        assert client.get("/v1/connections/binance/records/orders").status_code == 404
+        with app.state.store.db() as db:
+            for table in ("jobs", "records", "snapshots"):
+                assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("conditional", [False, True])
+def test_orders_check_conditional_endpoint_even_when_regular_orders_are_empty(
+    tmp_path, conditional
+):
+    api = Api()
+    api.orders = []
+    if not conditional:
+        api.conditional_orders = []
+    app, _ = service(tmp_path, api, mode="classic")
+    with TestClient(app) as client:
+        result = client.get("/v1/connections/binance/live/orders", params={"market": "usdm"}).json()
+        assert result["ok"] and result["items"] == api.conditional_orders
+        assert result["scope"]["order_counts"] == {"regular": 0, "conditional": int(conditional)}
+        assert len(api.requests) == 2
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"market": None},
+        {"market": "spot"},
+        {"market": "coinm"},
+        {"market": "portfolio"},
+        {"symbol": "../escape"},
+        {"since": "2026-11-01"},
+        {"until": "2026-11-27"},
+        {"from_id": 0},
+        {"page": 1},
+        {"cursor": "anything"},
+        {"limit": 10},
+        {"endpoint": "/api/v3/account"},
+    ],
+)
+def test_order_filters_fail_before_credentials_or_provider_access(tmp_path, extra):
+    api = Api()
+    app, connector = service(tmp_path, api)
+    connector.credentials = None
+    with TestClient(app) as client:
+        result = client.get(
+            "/v1/connections/binance/live/orders",
+            params={"market": "usdm", "account_mode": "portfolio", **extra},
+        )
+        assert result.status_code in {400, 422}, result.text
+        assert not api.requests and connector.credentials is None
+
+
+@pytest.mark.parametrize("conditional", [False, True])
+@pytest.mark.parametrize("status,code", [(401, -2015), (200, -2015), (429, -1003)])
+def test_orders_fail_without_partial_results_or_endpoint_fallback(
+    tmp_path, conditional, status, code
+):
+    api = Api()
+    api.account_type = "PM_2"
+    path = "/papi/v1/um/" + ("algo/openAlgoOrders" if conditional else "openOrders")
+    api.failure = lambda request: (
+        httpx.Response(status, json={"code": code, "msg": "Failed " + KEY + SECRET})
+        if request.url.path == path
+        else None
+    )
+    app, _ = service(tmp_path, api)
+    with TestClient(app) as client:
+        result = client.get(
+            "/v1/connections/binance/live/orders",
+            params={"market": "usdm", "account_mode": "portfolio"},
+        ).json()
+        assert not result["ok"] and result["status"] == status
+        assert result["error"]["code"] == code
+        assert result["purpose"] == ("conditional_orders" if conditional else "regular_orders")
+        assert result["items"] == [] and result["next_cursor"] is None
+        assert KEY not in json.dumps(result) and SECRET not in json.dumps(result)
+        assert len(api.requests) == (2 if conditional else 1)
+
+
+@pytest.mark.parametrize("conditional", [False, True])
+@pytest.mark.parametrize("body", ['{"unexpected": []}', "[null]", "not json"])
+def test_malformed_order_response_fails_without_partial_results(tmp_path, conditional, body):
+    api = Api()
+    path = "/fapi/v1/" + ("openAlgoOrders" if conditional else "openOrders")
+    api.failure = lambda request: (
+        httpx.Response(200, text=body) if request.url.path == path else None
+    )
+    app, _ = service(tmp_path, api, mode="classic")
+    with TestClient(app) as client:
+        response = client.get("/v1/connections/binance/live/orders", params={"market": "usdm"})
+        assert response.status_code == 502
+        assert response.json()["error_code"] == "schema_changed"
+        assert len(api.requests) == (2 if conditional else 1)

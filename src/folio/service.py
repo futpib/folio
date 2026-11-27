@@ -168,6 +168,7 @@ def create_app(settings: Settings, *, connectors=None) -> FastAPI:
             {
                 **store.status(c.id),
                 "resources": c.resources,
+                "live_resources": c.live_resources,
                 "worker": "foliod",
                 "authentication": "gateway"
                 if c.provider == "ibkr"
@@ -210,7 +211,7 @@ def create_app(settings: Settings, *, connectors=None) -> FastAPI:
         name: str, resource: str, request: Request, spec: Annotated[LiveReadRequest, Query()]
     ):
         selected = connection(name)
-        if resource not in selected.resources:
+        if resource not in selected.live_resources:
             raise HTTPException(404, "resource is not supported by this connection")
 
         async def fetch():

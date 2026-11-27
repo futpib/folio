@@ -1,4 +1,4 @@
-"""Named, single-page provider reads; callers own pagination and interpretation."""
+"""Named provider snapshots and history pages; callers own pagination and interpretation."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .binance import ACCOUNT_TYPES, DAY, endpoint
+from .binance import ACCOUNT_TYPES, DAY, endpoint, rows
 from .calls import CallRequest
 from .models import SchemaChanged
 from .providers import BOG_ACCOUNTS, WOLT_ORDERS
@@ -80,7 +80,7 @@ def page(result, body, items, *, next_cursor=None, limit=None, **scope):
 
 
 async def read_live(connector, connection, resource, spec, *, mode_hint=None):
-    if resource not in connection.resources:
+    if resource not in connection.live_resources:
         raise ValueError("resource is not supported by this connection")
     if connection.provider == "binance":
         return await binance_read(connector, connection, resource, spec, mode_hint=mode_hint)
@@ -112,6 +112,8 @@ async def binance_read(connector, connection, resource, spec, *, mode_hint=None)
     market = spec.market
     if market is None:
         raise ValueError("Binance live reads require --market spot, usdm, coinm or portfolio")
+    if resource == "orders" and market != "usdm":
+        raise ValueError("Binance live orders currently support --market usdm")
     if spec.cursor is not None:
         raise ValueError("Binance uses --from-id for trades or --page for income")
     if market == "spot" and resource not in {"accounts", "balances", "trades"}:
@@ -134,8 +136,10 @@ async def binance_read(connector, connection, resource, spec, *, mode_hint=None)
         maximum = DAY if market == "spot" else 7 * DAY
         if (spec.until - spec.since).total_seconds() * 1000 > maximum:
             raise ValueError("trade windows are at most one day for Spot or seven days for Futures")
-    if spec.symbol and (resource not in {"trades", "positions", "income"} or market == "portfolio"):
-        raise ValueError("--symbol applies to trades, positions and income")
+    if spec.symbol and (
+        resource not in {"trades", "positions", "income", "orders"} or market == "portfolio"
+    ):
+        raise ValueError("--symbol applies to trades, positions, income and orders")
     mode = (
         spec.account_mode
         if spec.account_mode != "auto"
@@ -163,9 +167,10 @@ async def binance_read(connector, connection, resource, spec, *, mode_hint=None)
     }.get(resource, resource)
 
     mode_error = None
+    orders_result = None
 
     async def single(client):
-        nonlocal mode, mode_error
+        nonlocal mode, mode_error, orders_result
         if mode == "auto":
             if market == "spot":
                 mode = "classic"
@@ -194,6 +199,9 @@ async def binance_read(connector, connection, resource, spec, *, mode_hint=None)
                         raise SchemaChanged("Binance returned an unknown account mode.") from None
         if market == "portfolio" and mode == "classic":
             raise ValueError("this account has no unified Portfolio market")
+        if resource == "orders":
+            result, orders_result = await binance_orders(connector, client, mode, params)
+            return result
         api_market = (
             ("portfolio" if mode == "portfolio" else "portfolio_pro")
             if market == "portfolio"
@@ -219,6 +227,8 @@ async def binance_read(connector, connection, resource, spec, *, mode_hint=None)
     result = await connector.authenticated(single)
     if mode_error is not None:
         return mode_error
+    if orders_result is not None:
+        return orders_result
     body = payload(result)
     if error := failure(result, body):
         return error
@@ -253,6 +263,36 @@ async def binance_read(connector, connection, resource, spec, *, mode_hint=None)
         else "page"
         if resource == "income"
         else "snapshot",
+    )
+
+
+async def binance_orders(connector, client, mode, params):
+    items, counts = [], {}
+    for kind, operation in (("regular", "orders"), ("conditional", "conditional_orders")):
+        result = await connector.call(
+            CallRequest(
+                endpoint=endpoint(
+                    "usdm", operation, "portfolio" if mode == "portfolio" else "classic"
+                ),
+                params=[(k, str(v)) for k, v in params.items()],
+            ),
+            client=client,
+        )
+        body = payload(result)
+        if error := failure(result, body, purpose=f"{kind}_orders"):
+            return result, error
+        native = rows(body)
+        counts[kind] = len(native)
+        items.extend(native)
+    return result, page(
+        result,
+        body,
+        items,
+        market="usdm",
+        account_mode=mode,
+        filters=params,
+        pagination="snapshot",
+        order_counts=counts,
     )
 
 

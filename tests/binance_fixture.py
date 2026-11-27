@@ -47,6 +47,36 @@ def income(ident=1, kind="FUNDING_FEE"):
     }
 
 
+def order(symbol="UVXYUSDT", ident=9007199254740993, *, conditional=False):
+    return {
+        "symbol": symbol,
+        "side": "BUY",
+        "positionSide": "BOTH",
+        "reduceOnly": True,
+        "price": "17.0500000000000001",
+        **(
+            {
+                "algoId": ident,
+                "clientAlgoId": "conditional-fixture",
+                "algoType": "CONDITIONAL",
+                "orderType": "TAKE_PROFIT",
+                "algoStatus": "NEW",
+                "quantity": "6.4100000000000001",
+                "triggerPrice": "17.0600000000000001",
+            }
+            if conditional
+            else {
+                "orderId": ident,
+                "clientOrderId": "regular-fixture",
+                "type": "LIMIT",
+                "status": "NEW",
+                "origQty": "6.4100000000000001",
+                "executedQty": "0.0000000000000000",
+            }
+        ),
+    }
+
+
 class Api:
     def __init__(self, public_key=None):
         self.requests = []
@@ -55,6 +85,8 @@ class Api:
         self.history = None
         self.public_key = public_key
         self.account_type = None
+        self.orders = [order(), order("BTCUSDT")]
+        self.conditional_orders = [order(conditional=True)]
 
     def handle(self, request):
         path = request.url.path
@@ -141,6 +173,20 @@ class Api:
                         "optionEquity": "0",
                         "unneeded": "never persist this field",
                     }
+                ],
+            )
+        if path in {"/fapi/v1/openOrders", "/papi/v1/um/openOrders"}:
+            return httpx.Response(
+                200,
+                json=[r for r in self.orders if not params or r["symbol"] == params["symbol"]],
+            )
+        if path in {"/fapi/v1/openAlgoOrders", "/papi/v1/um/algo/openAlgoOrders"}:
+            return httpx.Response(
+                200,
+                json=[
+                    r
+                    for r in self.conditional_orders
+                    if not params or r["symbol"] == params["symbol"]
                 ],
             )
         if path == "/api/v3/account":

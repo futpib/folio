@@ -47,6 +47,8 @@ ENDPOINTS = {
         "time": "/fapi/v1/time",
         "account": "/fapi/v3/account",
         "positions": "/fapi/v3/positionRisk",
+        "orders": "/fapi/v1/openOrders",
+        "conditional_orders": "/fapi/v1/openAlgoOrders",
         "trades": "/fapi/v1/userTrades",
         "income": "/fapi/v1/income",
     },
@@ -73,6 +75,10 @@ PORTFOLIO_ENDPOINTS = {
     }
     for market, prefix in (("usdm", "um"), ("coinm", "cm"))
 }
+PORTFOLIO_ENDPOINTS["usdm"].update(
+    orders="/papi/v1/um/openOrders",
+    conditional_orders="/papi/v1/um/algo/openAlgoOrders",
+)
 ACCOUNT_TYPES = {"PM_1": "portfolio_pro", "PM_2": "portfolio", "PM_3": "portfolio_pro_span"}
 
 

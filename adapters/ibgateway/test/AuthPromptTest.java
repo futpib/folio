@@ -1,0 +1,70 @@
+package zond.ibgateway;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.awt.*;
+import javax.swing.*;
+
+/** Verify reviewed actions and stale-control protection on real Swing dialogs. */
+public final class AuthPromptTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static JDialog choicesDialog;
+    private static JComboBox<String> methods;
+    private static int clicked;
+    private static void check(boolean condition) { if (!condition) throw new AssertionError(); }
+
+    public static void main(String[] args) throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            JDialog dialog = new JDialog((Frame)null, "Authentication");
+            JPanel panel = new JPanel(); dialog.add(panel);
+            JLabel instruction = new JLabel("Enter the code from your device"); panel.add(instruction);
+            JPasswordField input = new JPasswordField("must-not-leave-ui", 16); panel.add(input);
+            JLabel label = new JLabel("Security code"); label.setLabelFor(input); panel.add(label);
+            JButton submit = new JButton("Submit"); panel.add(submit);
+            JButton cancel = new JButton("Cancel"); panel.add(cancel);
+            dialog.pack(); dialog.setVisible(true);
+            AuthPrompt prompt = new AuthPrompt(dialog);
+            check(prompt.actionable());
+            check(!prompt.request.toString().contains("must-not-leave-ui"));
+            check(prompt.request.path("fields").get(0).path("label").asText().equals("Security code"));
+            check(prompt.current(new ApiConfiguration(14002), null));
+            instruction.setText("The code expired. Enter a new code.");
+            check(!prompt.current(new ApiConfiguration(14002), null));
+            prompt = new AuthPrompt(dialog);
+            check(!prompt.apply(JSON.createObjectNode().put("auth_action", "made-up-action")));
+            check(input.getPassword().length == 17);
+            panel.remove(input); panel.remove(label);
+            check(!prompt.current(new ApiConfiguration(14002), null));
+            JComboBox<String> availableMethods = new JComboBox<>(new String[]{"IB Key", "Security code"});
+            panel.add(availableMethods); dialog.pack();
+            AuthPrompt choice = new AuthPrompt(dialog);
+            check(choice.request.path("fields").get(0).path("choices").get(1).asText().equals("2: Security code"));
+            availableMethods.addItem("Another method");
+            check(!choice.current(new ApiConfiguration(14002), null));
+            panel.add(new JCheckBox("Unreviewed option")); dialog.pack();
+            check(!new AuthPrompt(dialog).supported());
+            panel.removeAll();
+            JEditorPane link = new JEditorPane("text/html", "<html><a href='first'>Use another method</a></html>");
+            link.setEditable(false); link.addHyperlinkListener(event -> {}); panel.add(link); dialog.pack();
+            AuthPrompt linkPrompt = new AuthPrompt(dialog);
+            check(linkPrompt.actionable());
+            link.setText("<html><a href='second'>Use another method</a></html>");
+            check(!linkPrompt.current(new ApiConfiguration(14002), null));
+            dialog.dispose();
+            choicesDialog = new JDialog((Frame)null, "Choose authentication");
+            JPanel choicesPanel = new JPanel(); choicesDialog.add(choicesPanel);
+            methods = new JComboBox<>(new String[]{"IB Key", "Security code"}); choicesPanel.add(methods);
+            JButton yes = new JButton("Continue"), no = new JButton("Cancel");
+            yes.addActionListener(event -> clicked = 1); no.addActionListener(event -> clicked = 2);
+            choicesPanel.add(yes); choicesPanel.add(no); choicesDialog.pack(); choicesDialog.setVisible(true);
+            check(new AuthPrompt(choicesDialog).apply(JSON.createObjectNode()
+                .put("auth_choice_1", "2: Security code").put("auth_action", "1: Continue")));
+        });
+        SwingUtilities.invokeAndWait(() -> {
+            check(methods.getSelectedIndex() == 1 && clicked == 0);
+            check(new AuthPrompt(choicesDialog).apply(JSON.createObjectNode()
+                .put("auth_choice_1", "2: Security code").put("auth_action", "2: Cancel")));
+        });
+        SwingUtilities.invokeAndWait(() -> { check(clicked == 2); choicesDialog.dispose(); });
+        System.out.println("PASS: private inputs, changed prompts/controls, choices, unsupported controls");
+    }
+}

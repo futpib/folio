@@ -26,6 +26,16 @@ API socket responds to that handshake.
 A port merely accepting TCP is insufficient. Socket outages alone do not trigger
 a password prompt. Reappearing login controls do.
 
+Follow-up Swing dialogs are sent as fresh Zond forms, including security-code
+entry, authentication-method choices and session-conflict confirmations. The
+user selects the exact Gateway action; the adapter does not pick a default or
+take over another session automatically. Dialog text travels only over the
+private input channel. Answers are applied only while the same window, controls
+and prompt remain present; changed/disappeared dialogs withdraw pending forms.
+Modal callbacks do not block the worker from servicing the next prompt.
+Existing Folio installations must rerun `folio setup ibkr --yes` to register the
+new authentication field IDs, then restart `folio.service`.
+
 When Folio owns the launcher, login and API settings stages are recorded live in
 `journalctl --user -u folio.service -f` and `folio logs ibkr --follow`, including
 whether a modal dialog is visible. Timeout errors retain the last stage. See the
@@ -110,10 +120,12 @@ process environment variables.
 The adapter recognizes the English Gateway login UI (the launcher selects
 English), including the current `IBKR Gateway` window. Unknown UI layouts are
 left untouched. Missing or ambiguous API settings controls prevent readiness.
-It does not accept account takeover dialogs, enable trading,
-or automatically dismiss arbitrary dialogs. It reports
-an unavailable/failed state when it cannot finish. Additional authentication
-methods can be implemented as further forms over the same generic protocol.
+It supports bounded text/code fields, dropdowns, radio choices, buttons and text
+links. Unsupported controls fail explicitly; image/QR challenges and native
+passkey interactions require direct Gateway access. Account takeover requires
+the user's explicit Zond choice. The adapter does not enable trading or dismiss
+dialogs automatically. It reports an unavailable/failed state when it cannot
+finish; this is not a guarantee of coverage for every IBKR authentication method.
 
 Keep `ibkr-tws-http` running as a separate service. It receives no credentials;
 its existing reconnect loop reconnects after Gateway is ready. During login,
@@ -147,6 +159,16 @@ read-only configuration, the real TWS handshake, waiting for simulated mobile
 approval, session reuse and cleanup of the Java/Xvfb process group. Folio waits
 for both the API connection and the launcher's verified-settings confirmation
 before admitting managed Gateway requests.
+
+With `FOLIO_TEST_ZONDD` set, the interactive installed-Gateway case also tests
+consecutive Zond forms, explicit session takeover, withdrawal, and Gateway's
+original SMS-code controls and submit callback. Authentication remains offline.
+This case needs passwordless `sudo` to create a network-only namespace while
+preserving host UIDs for the credential-path checks; it drops privileges before
+starting the test, Folio, Zond or Gateway. Other Gateway cases use unprivileged
+user/network namespaces. Swing snapshot tests cover stale controls, choices and
+unsupported widgets; the Folio/Zond tests also cover declining follow-up forms
+and verify that dialog text and responses stay out of persistent logs.
 
 ```sh
 cargo build --manifest-path "$HOME/code/zondd/Cargo.toml" --workspace --bins

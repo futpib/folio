@@ -23,6 +23,9 @@ from .store import Store, private_directory
 
 ORIGIN = "https://www.interactivebrokers.com"
 ROOT = Path(__file__).resolve().parents[2]
+AUTH_FIELDS = {"auth_action"} | {
+    f"auth_{kind}_{index}" for kind in ("input", "choice") for index in range(1, 5)
+}
 STAGES = {
     "starting",
     "waiting_login_window",
@@ -45,6 +48,13 @@ STAGES = {
     "ready",
     "login_timeout",
     "login_error",
+    "waiting_auth_input",
+    "submitting_auth_input",
+    "auth_input_submitted",
+    "auth_input_declined",
+    "auth_input_not_submitted",
+    "auth_prompt_changed",
+    "unsupported_auth_prompt",
 }
 UI_STATES = {"unknown", "no_window", "login_form", "modal_dialog", "window"}
 
@@ -242,31 +252,49 @@ class GatewayProcess:
                             raise ValueError("overlapping Gateway login")
                         if self.broker is None:
                             raise LoginRequired(
-                                "IB Gateway needs credentials. Run 'folio credentials ibkr' "
-                                "or enable credential_adapter and run 'folio setup --yes'."
+                                "IB Gateway needs interactive input. Enable credential_adapter "
+                                "and run 'folio setup ibkr --yes' to answer through Zond. "
+                                + self.last_stage()
                             )
                         fields = message.get("fields")
                         if (
                             not isinstance(fields, list)
                             or not fields
+                            or len(fields) > 16
                             or any(
                                 not isinstance(field, dict)
-                                or field.get("id") not in {"username", "password"}
+                                or field.get("id") not in {"username", "password"} | AUTH_FIELDS
                                 for field in fields
                             )
                         ):
                             raise ValueError("unexpected Gateway credential fields")
+                        dialog = any(field["id"] in AUTH_FIELDS for field in fields)
+                        prompt = (
+                            message.get("prompt")
+                            if dialog
+                            else (
+                                f"Sign in to IB Gateway ({self.options.mode}). "
+                                "Approve IBKR Mobile authentication when prompted."
+                            )
+                        )
+                        if not isinstance(prompt, str) or len(prompt.encode()) > 4096:
+                            raise ValueError("invalid Gateway prompt")
+                        if dialog and any(field["id"] not in AUTH_FIELDS for field in fields):
+                            raise ValueError("mixed Gateway authentication fields")
+                        self.diagnostic(
+                            "gateway_form_requested", form="dialog" if dialog else "credentials"
+                        )
                         ident = await self.broker.challenge(
                             "IB Gateway",
                             fields,
                             ORIGIN,
-                            prompt=f"Sign in to IB Gateway ({self.options.mode}). "
-                            "Approve IBKR Mobile authentication when prompted.",
+                            prompt=prompt,
                             context={
                                 "application": "IB Gateway",
                                 "mode": self.options.mode,
                                 "api_port": self.tws.port,
                                 "read_only_api": True,
+                                "step": "gateway_dialog" if dialog else "credentials",
                             },
                         )
                         delivered = False

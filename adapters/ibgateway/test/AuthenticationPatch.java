@@ -10,6 +10,7 @@ public final class AuthenticationPatch {
     private static GatewaySession settings;
     private static String savedSettings;
     private static JDialog blockedDialog;
+    private static JDialog authDialog;
     private static final Set<AbstractButton> patched = Collections.newSetFromMap(new IdentityHashMap<>());
 
     public static void premain(String options) {
@@ -49,6 +50,25 @@ public final class AuthenticationPatch {
                 SwingUtilities.invokeLater(() -> blockedDialog.setVisible(true));
             }
             if (Files.deleteIfExists(directory.resolve("dismiss-modal"))) blockedDialog.dispose();
+            if (Files.deleteIfExists(directory.resolve("show-code"))) {
+                var options = new twslaunch.jauthentication.h()
+                    .a(twslaunch.jauthentication.SecurityCodeDialogType.SMS_ONE_TIME_PASSCODE);
+                authDialog = twslaunch.jauthentication.bf.a(login, options);
+            }
+            if (authDialog instanceof twslaunch.jauthentication.bf code && "654321".equals(code.b().a()))
+                mark("code-submitted");
+            if (Files.deleteIfExists(directory.resolve("show-conflict"))) {
+                var pane = new JOptionPane("Another session is active. Continue and sign out that session?",
+                    JOptionPane.QUESTION_MESSAGE, JOptionPane.YES_NO_OPTION);
+                authDialog = pane.createDialog(login, "Existing session detected");
+                pane.addPropertyChangeListener(JOptionPane.VALUE_PROPERTY, event -> {
+                    if (Integer.valueOf(JOptionPane.YES_OPTION).equals(event.getNewValue())) {
+                        try { mark("takeover-approved"); } catch (Exception failure) { failed(failure); }
+                    }
+                });
+                SwingUtilities.invokeLater(() -> authDialog.setVisible(true));
+            }
+            if (Files.deleteIfExists(directory.resolve("hide-auth")) && authDialog != null) authDialog.dispose();
             if (Files.deleteIfExists(directory.resolve("reauth")) && login != null) {
                 Files.deleteIfExists(directory.resolve("authenticated"));
                 Files.deleteIfExists(directory.resolve("submitted"));

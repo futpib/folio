@@ -365,6 +365,7 @@ def zond_available(config):
 def recipient_config(source, config, connections, settings=None):
     from .binance import credential_origins
     from .broker import provision_identity, read_identity, recipient_name
+    from .gateway import AUTH_FIELDS
     from .gateway import ORIGIN as IBKR_ORIGIN
     from .providers import LOGIN_ORIGINS
 
@@ -380,6 +381,7 @@ def recipient_config(source, config, connections, settings=None):
                 "field_ids": sorted(
                     (set(FIELDS[connection.provider]) - {"private_key_file"})
                     | ({"otp"} if connection.provider in {"bog", "wolt"} else set())
+                    | (AUTH_FIELDS if connection.provider == "ibkr" else set())
                 ),
                 "origins": sorted(
                     credential_origins(connection.binance)

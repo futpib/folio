@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import shutil
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -122,3 +123,39 @@ def test_explicit_agent_jar_skips_build_and_build_output_stays_off_protocol(chec
     output = capfd.readouterr()
     assert output.out == ""
     assert "build diagnostic" in output.err
+
+
+@requires_jdk
+@pytest.mark.skipif(
+    not shutil.which("xvfb-run") or not Path("/usr/share/ib-tws/jars").exists(),
+    reason="requires Xvfb and Gateway libraries",
+)
+def test_authentication_prompt_snapshots_on_swing(tmp_path):
+    subprocess.run([str(ADAPTER / "build.sh")], check=True, timeout=30)
+    classpath = f"{ADAPTER}/build/zond-ibgateway.jar:/usr/share/ib-tws/jars/*"
+    subprocess.run(
+        [
+            "javac",
+            "--release",
+            "17",
+            "-cp",
+            classpath,
+            "-d",
+            str(tmp_path),
+            str(ADAPTER / "test/AuthPromptTest.java"),
+        ],
+        check=True,
+        timeout=30,
+    )
+    subprocess.run(
+        [
+            "xvfb-run",
+            "-a",
+            "java",
+            "-cp",
+            f"{tmp_path}:{classpath}",
+            "zond.ibgateway.AuthPromptTest",
+        ],
+        check=True,
+        timeout=30,
+    )

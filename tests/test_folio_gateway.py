@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import select
+import shutil
 import signal
 import socket
 import subprocess
@@ -420,7 +421,8 @@ def test_gateway_mode_changes_invalidate_cached_account_data(configured):
 @pytest.mark.skipif(
     not os.environ.get("FOLIO_TEST_ZONDD"), reason="set FOLIO_TEST_ZONDD for Zond E2E"
 )
-def test_real_zond_login_decline_retry_missing_fields_and_cleanup(configured):
+@pytest.mark.parametrize("followup", [False, True])
+def test_real_zond_login_decline_retry_missing_fields_and_cleanup(configured, followup):
     config, directory = configured
     config.write_text(
         config.read_text().replace(
@@ -428,6 +430,9 @@ def test_real_zond_login_decline_retry_missing_fields_and_cleanup(configured):
         )
     )
     config.with_name(".env.local").write_text("IBKR_USERNAME=fixture-user\n")
+    if followup:
+        directory.mkdir()
+        (directory / "auth_followup").touch()
     settings = Settings.load(config)
     zond_config = config.with_name("zond.toml")
     zond_config.write_text(
@@ -454,7 +459,16 @@ def test_real_zond_login_decline_retry_missing_fields_and_cleanup(configured):
         try:
             wait(lambda: (config.parent / "run/credential.sock").exists())
             with TestClient(create_app(settings)) as client, ThreadPoolExecutor(1) as pool:
-                for values in (None, {"password": "fixture-password"}):
+                attempts = [(None, None)]
+                if followup:
+                    attempts.append(({"password": "fixture-password"}, None))
+                attempts.append(
+                    (
+                        {"password": "fixture-password"},
+                        {"auth_input_1": "fixture-code", "auth_action": "Submit"},
+                    )
+                )
+                for values, auth_values in attempts:
                     future = pool.submit(client.get, "/v1/connections/ibkr/live/accounts")
                     pending = wait(lambda: request({"method": "pending"})["interactions"])
                     assert len(pending) == 1
@@ -468,10 +482,24 @@ def test_real_zond_login_decline_retry_missing_fields_and_cleanup(configured):
                             "values": values,
                         }
                     )
+                    if followup and values is not None:
+                        dialog = wait(lambda: request({"method": "pending"})["interactions"])[0]
+                        assert dialog["prompt"] == "Fixture Gateway asks for a device code."
+                        assert dialog["context"]["step"] == "gateway_dialog"
+                        assert not future.done()
+                        request(
+                            {
+                                "method": "answer_interaction",
+                                "challenge_id": dialog["challenge_id"],
+                                "values": auth_values,
+                            }
+                        )
                     result = future.result(timeout=10).json()
-                    assert result["ok"] == (values is not None), result
+                    assert result["ok"] == (
+                        values is not None and (not followup or auth_values is not None)
+                    ), result
                     wait(lambda: not request({"method": "pending"})["interactions"])
-                assert len(directory.joinpath("launches").read_text().splitlines()) == 2
+                assert len(directory.joinpath("launches").read_text().splitlines()) == len(attempts)
                 pid = int(directory.joinpath("launches").read_text().splitlines()[-1])
                 os.killpg(pid, signal.SIGKILL)
                 wait(lambda: not client.get("/v1/status").json()["tws_connected"])
@@ -490,9 +518,12 @@ def test_real_zond_login_decline_retry_missing_fields_and_cleanup(configured):
                     row["event"] for row in logs
                 }
                 assert "fixture-password" not in json.dumps(logs)
+                assert "fixture-code" not in json.dumps(logs)
+                assert "device code" not in json.dumps(logs)
             wait(lambda: not request({"method": "pending"})["interactions"])
             audit = json.dumps(request({"method": "actions", "limit": 100}))
             assert "fixture-password" not in audit
+            assert "fixture-code" not in audit and "device code" not in audit
         finally:
             daemon.terminate()
             daemon.wait(timeout=10)
@@ -504,21 +535,46 @@ def test_real_zond_login_decline_retry_missing_fields_and_cleanup(configured):
     not os.environ.get("FOLIO_TEST_REAL_GATEWAY"),
     reason="set FOLIO_TEST_REAL_GATEWAY for installed Gateway E2E",
 )
-@pytest.mark.parametrize("mode", ["paper", "live"])
+@pytest.mark.parametrize("mode", ["paper", "live", "interactive"])
 def test_installed_gateway_on_demand_with_offline_login_and_real_settings(
     tmp_path, monkeypatch, mode
 ):
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "runtime"))
+    if mode == "interactive" and not os.environ.get("FOLIO_TEST_ZONDD"):
+        pytest.skip("set FOLIO_TEST_ZONDD for interactive installed Gateway E2E")
     script = Path(__file__).with_name("ibkr_gateway_real.py")
+    command = ["unshare", "-Urn"]
+    if mode == "interactive":
+        # Keep host UIDs for Folio/Zond's credential-path ownership checks. Only network
+        # setup runs privileged; the test and Gateway immediately drop to our normal UID.
+        if (
+            not shutil.which("sudo")
+            or subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode
+        ):
+            pytest.skip("interactive Gateway E2E requires sudo for a network-only namespace")
+        command = [
+            "sudo",
+            "-n",
+            "unshare",
+            "-n",
+            "/bin/sh",
+            "-c",
+            'ip link set lo up && exec setpriv --reuid="$1" --regid="$2" '
+            '--init-groups --no-new-privs -- "$3" "$4" "$5" "$6" "$7" "$8" "$9"',
+            "gateway-test",
+            str(os.getuid()),
+            str(os.getgid()),
+        ]
     result = subprocess.run(
         [
-            "unshare",
-            "-Urn",
+            *command,
             sys.executable,
             str(script),
             str(tmp_path),
             os.readlink("/proc/self/ns/net"),
+            "live" if mode == "interactive" else mode,
             mode,
+            os.environ.get("FOLIO_TEST_ZONDD", ""),
         ],
         capture_output=True,
         text=True,

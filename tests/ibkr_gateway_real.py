@@ -6,16 +6,19 @@ import fcntl
 import importlib.util
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from folio import credentials
 from folio.config import Settings
+from folio.configure import recipient_config
 from folio.gateway import GatewayProcess
 from folio.ibkr import IbkrConnector
 from folio.service import create_app
@@ -51,9 +54,12 @@ def group_pids(group):
 def main():
     base = Path(sys.argv[1])
     mode = sys.argv[3]
+    interactive = len(sys.argv) > 4 and sys.argv[4] == "interactive"
     assert mode in {"paper", "live"}
     assert os.readlink("/proc/self/ns/net") != sys.argv[2], "requires a private network namespace"
-    subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
+    if not interactive:
+        subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
+    os.environ["XDG_RUNTIME_DIR"] = str(base / "runtime")
     links = json.loads(subprocess.check_output(["ip", "-j", "link", "show"]))
     assert [link["ifname"] for link in links] == ["lo"]
     spec = importlib.util.spec_from_file_location("gateway_patch", SCRIPT)
@@ -64,7 +70,8 @@ def main():
     (base / "gateway-mode").write_text(mode)
     credentials.DEFAULT_ENV_FILE = base / ".env.local"
     credentials.DEFAULT_ENV_FILE.write_text(
-        "IBKR_USERNAME=test-user\nIBKR_PASSWORD=test-gateway-password\n"
+        "IBKR_USERNAME=test-user\n"
+        + ("" if interactive else "IBKR_PASSWORD=test-gateway-password\n")
     )
     ibkr = base / "ibkr.toml"
     ibkr.write_text("""[tws]
@@ -76,9 +83,11 @@ reconnect_delay_seconds = 0.2
     settings = Settings.from_data(
         {
             "storage": {"path": str(base / "folio")},
+            "zond": {"socket": str(base / "run/credential.sock")},
             "connections": {
                 "ibkr": {
                     "provider": "ibkr",
+                    "credential_adapter": interactive,
                     "ibkr_config": str(ibkr),
                     "gateway": {
                         "mode": mode,
@@ -99,14 +108,66 @@ reconnect_delay_seconds = 0.2
     GatewayProcess.command = command
     connector = IbkrConnector(settings.connection("ibkr"), settings=settings)
     gateway = connector.app.state.gateway._gateway
+
+    def request(body):
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(5)
+            sock.connect(str(base / "run/admin.sock"))
+            stream = sock.makefile("rb")
+            sock.sendall(b'{"handshake":1,"protocols":[2],"capabilities":[]}\n')
+            assert json.loads(stream.readline())["protocol"] == 2
+            sock.sendall((json.dumps({"version": 1, "id": 1, "body": body}) + "\n").encode())
+            return json.loads(stream.readline())["body"]
+
+    def pending():
+        return request({"method": "pending"})["interactions"]
+
+    def answer(form, values):
+        result = request(
+            {"method": "answer_interaction", "challenge_id": form["challenge_id"], "values": values}
+        )
+        assert result["type"] == "credential_answered", result
+
+    def action(form, label):
+        field = next(field for field in form["fields"] if field["id"] == "auth_action")
+        return next(choice for choice in field["choices"] if choice.split(": ", 1)[1] == label)
+
     with (
-        TestClient(create_app(settings, connectors={"ibkr": connector})) as client,
+        ExitStack() as stack,
         ThreadPoolExecutor(1) as pool,
     ):
+        if interactive:
+            config = base / "zond.toml"
+            config.write_text(
+                recipient_config(f'runtime_dir = "{base}/run"\n', base / "folio.toml", {}, settings)
+            )
+            config.chmod(0o600)
+            log = stack.enter_context((base / "zond.log").open("w+"))
+            daemon = subprocess.Popen(
+                [sys.argv[5], "serve", "--config", str(config)],
+                stdout=log,
+                stderr=log,
+            )
+
+            def stop_daemon():
+                daemon.terminate()
+                daemon.wait(timeout=10)
+                log.seek(0)
+                assert "654321" not in log.read()
+
+            stack.callback(stop_daemon)
+            wait(lambda: (base / "run/credential.sock").exists(), base)
+        client = stack.enter_context(
+            TestClient(create_app(settings, connectors={"ibkr": connector}))
+        )
         assert not client.get("/v1/status").json()["tws_connected"]
         assert not launches
         # Exercise Folio's readiness path without inventing account data for the offline session.
         future = pool.submit(client.portal.call, gateway._connected_client)
+        if interactive:
+            form = wait(pending, base)[0]
+            assert [field["id"] for field in form["fields"]] == ["password"]
+            answer(form, {"password": "test-gateway-password"})
         wait(lambda: (base / "submitted").exists(), base)
         assert not future.done(), "API became ready before simulated mobile approval"
 
@@ -118,10 +179,32 @@ reconnect_delay_seconds = 0.2
             ]
 
         wait(lambda: any(row["stage"] == "credentials_submitted" for row in stages()), base)
-        (base / "show-modal").touch()
-        wait(lambda: any(row["ui"] == "modal_dialog" for row in stages()), base)
-        assert not future.done(), "adapter must not dismiss the blocking dialog"
-        (base / "dismiss-modal").touch()
+        if interactive:
+            for withdrawn in (True, False):
+                (base / "show-conflict").touch()
+                form = wait(pending, base)[0]
+                assert "sign out" in form["prompt"]
+                assert not (base / "takeover-approved").exists(), (
+                    "takeover requires explicit choice"
+                )
+                assert not future.done()
+                if withdrawn:
+                    (base / "hide-auth").touch()
+                    wait(lambda: not pending(), base)
+                else:
+                    answer(form, {"auth_action": action(form, "Yes")})
+                    wait(lambda: (base / "takeover-approved").exists(), base)
+            (base / "show-code").touch()
+            form = wait(pending, base)[0]
+            assert any(field["id"] == "auth_input_1" for field in form["fields"])
+            answer(form, {"auth_input_1": "654321", "auth_action": action(form, ">")})
+            wait(lambda: (base / "code-submitted").exists(), base)
+            wait(lambda: not pending(), base)
+        else:
+            (base / "show-modal").touch()
+            wait(lambda: any(row["ui"] == "modal_dialog" for row in stages()), base)
+            assert not future.done(), "adapter must not dismiss the blocking dialog"
+            (base / "dismiss-modal").touch()
         (base / "accept-mfa").touch()
         connected = future.result(timeout=90)
         assert gateway.process.ready
@@ -135,8 +218,29 @@ reconnect_delay_seconds = 0.2
             "verifying_api_settings",
             "ready",
         } <= observed, observed
+        if interactive:
+            # An already-ready session must become unavailable for a new prompt and
+            # explicitly restore readiness after the answer, without another launch.
+            (base / "show-conflict").touch()
+            form = wait(pending, base)[0]
+            assert not gateway.process.ready
+            future = pool.submit(client.portal.call, gateway._connected_client)
+            try:
+                future.result(timeout=0.3)
+            except TimeoutError:
+                pass
+            else:
+                raise AssertionError("read bypassed a pending authentication prompt")
+            answer(form, {"auth_action": action(form, "Yes")})
+            assert future.result(timeout=30) is connected
+            assert gateway.process.ready
         logs = json.dumps(client.get("/v1/connections/ibkr/logs").json()["items"])
         assert "test-gateway-password" not in logs and "test-user" not in logs
+        assert "654321" not in logs and "sign out" not in logs
+        if interactive:
+            audit = json.dumps(request({"method": "actions", "limit": 100}))
+            assert "654321" not in audit and "test-gateway-password" not in audit
+            assert "sign out" not in audit
         assert client.portal.call(gateway._connected_client) is connected
         assert len(launches) == 1
         group = launches[0].process.pid

@@ -187,10 +187,23 @@ cancelled startup cleans up its process group and pending credential form.
 
 The bundled launcher reads `IBKR_USERNAME` and `IBKR_PASSWORD` from `.env.local`.
 With `credential_adapter = true`, `folio setup --yes` registers `folio-ibkr` with
-Zond and asks only for missing fields. IBKR Mobile approval still happens in IBKR
-Mobile. With complete local credentials, Zond is not contacted; set
-`credential_adapter = false` to use only local credentials. Failed or declined
-sign-in is reported to the caller; another read can retry it.
+Zond and asks only for missing fields. Follow-up Gateway dialogs also become Zond
+forms: enter a security code, select an authentication method, or explicitly
+choose whether to sign out an existing session. Review them in Zond Android or
+`zondctl review` on the Folio machine. IBKR Mobile approval still happens in IBKR
+Mobile; a pending form is withdrawn if that approval makes its dialog disappear.
+Changing an authentication dropdown opens a fresh form for the resulting controls.
+No dialog action is chosen automatically. Failed or declined sign-in is reported
+to the caller; another read can retry it.
+
+Complete local credentials avoid the initial Zond form, but follow-up input still
+requires Zond. After upgrading from a credentials-only registration, run
+`folio setup ibkr --yes` once to register the additional dialog field IDs, then
+restart `folio.service`. `credential_adapter = false` supports only flows needing
+no interactive input beyond IBKR Mobile approval. Text fields, buttons, radio
+choices, dropdowns and text links are supported; image/QR challenges, native
+passkey dialogs and other custom controls still require direct Gateway access.
+Unsupported controls report `unsupported_auth_prompt` instead of being acted on.
 
 Follow Gateway login progress in the service journal or the retained connection log:
 
@@ -205,7 +218,10 @@ waiting. Each event includes the stage, UI state, mode, API port and launcher PI
 means the Gateway login button was activated. `waiting_login_completion` and
 `waiting_gateway_window` do not prove that IBKR accepted the login or mobile
 approval. `ui=modal_dialog` means a modal window other than the managed settings
-dialog is visible; the adapter neither identifies its contents nor dismisses it.
+dialog is visible. `waiting_auth_input` and `gateway_form_requested` identify
+follow-up input; `auth_input_submitted`, `auth_input_declined` and
+`auth_prompt_changed` distinguish delivery, refusal and stale forms. A form's
+`succeeded` outcome records delivery to its controls, not successful IBKR login.
 The API configuration stages distinguish opening, locating controls, saving and
 verifying settings, followed by `waiting_api_handshake` and `ready`.
 `gateway_adapter_status` reports readiness changes; `gateway_startup_timeout`

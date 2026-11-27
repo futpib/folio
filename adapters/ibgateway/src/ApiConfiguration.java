@@ -24,7 +24,11 @@ final class ApiConfiguration {
     }
 
     String stage() { return stage; }
-    boolean owns(Window window) { return window == dialog; }
+    boolean owns(Window window) {
+        return window == dialog || opening && ownedBy(window, gateway)
+            && window instanceof JDialog d && button(d, "OK") != null && button(d, "Cancel") != null
+            && children(d).stream().anyMatch(c -> c instanceof JTree);
+    }
 
     boolean tick() {
         if (gateway != null && !gateway.isShowing()) reset();

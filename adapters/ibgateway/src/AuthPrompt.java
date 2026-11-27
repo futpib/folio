@@ -1,0 +1,220 @@
+package zond.ibgateway;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.awt.*;
+import java.io.*;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import javax.swing.*;
+import javax.swing.event.HyperlinkEvent;
+import javax.swing.text.JTextComponent;
+import javax.swing.text.html.*;
+
+/** A bounded snapshot of a Gateway dialog, reviewed by the user before any action. */
+final class AuthPrompt {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    final Window window;
+    final ObjectNode request;
+    private final List<JTextField> inputs = new ArrayList<>();
+    private final List<JComboBox<?>> selections = new ArrayList<>();
+    private final List<Action> actions = new ArrayList<>();
+    private final List<Component> identity;
+    private boolean supported = true;
+
+    private record Action(Component control, String label, String href) {
+        void click() {
+            if (control instanceof AbstractButton button) button.doClick();
+            else if (control instanceof JEditorPane pane) {
+                var event = new HyperlinkEvent(pane, HyperlinkEvent.EventType.ACTIVATED, null, href);
+                for (var listener : pane.getHyperlinkListeners()) listener.hyperlinkUpdate(event);
+            }
+        }
+    }
+
+    static AuthPrompt find(ApiConfiguration configuration, Window login) {
+        Window top = null;
+        for (Window window : Window.getWindows()) {
+            if (!window.isShowing() || !(window instanceof JDialog) || window == login
+                || configuration.owns(window)) continue;
+            if (top == null || ownedBy(window, top)) top = window;
+            else if (!ownedBy(top, window)) return unsupported(window);
+        }
+        return top == null ? null : new AuthPrompt(top);
+    }
+
+    private static boolean ownedBy(Window window, Window owner) {
+        for (Window w = window.getOwner(); w != null; w = w.getOwner()) if (w == owner) return true;
+        return false;
+    }
+
+    private static AuthPrompt unsupported(Window window) {
+        AuthPrompt result = new AuthPrompt(window); result.supported = false; return result;
+    }
+
+    private static List<Component> children(Container root) {
+        List<Component> result = new ArrayList<>();
+        for (Component c : root.getComponents()) {
+            if (!c.isVisible()) continue;
+            result.add(c);
+            // Combo boxes own editor/buttons that are implementation details.
+            if (c instanceof Container child && !(c instanceof JComboBox<?>)) result.addAll(children(child));
+        }
+        return result;
+    }
+
+    private static String plain(String value) {
+        if (value == null) return "";
+        if (value.toLowerCase(java.util.Locale.ROOT).contains("<html")) {
+            StringBuilder result = new StringBuilder();
+            try {
+                new javax.swing.text.html.parser.ParserDelegator().parse(new StringReader(value),
+                    new HTMLEditorKit.ParserCallback() {
+                        public void handleText(char[] text, int position) { result.append(text).append(' '); }
+                    }, true);
+                value = result.toString();
+            } catch (IOException ignored) { return ""; }
+        }
+        return value.replaceAll("[\\p{Cntrl}\\s]+", " ").trim();
+    }
+
+    private static String label(Component control, List<Component> children, String fallback) {
+        for (Component c : children) {
+            if (c instanceof JLabel l && l.getLabelFor() == control && !plain(l.getText()).isEmpty())
+                return plain(l.getText());
+        }
+        return fallback;
+    }
+
+    AuthPrompt(Window window) {
+        this.window = window;
+        identity = children(window);
+        var text = new LinkedHashSet<String>();
+        if (window instanceof JDialog dialog) text.add(plain(dialog.getTitle()));
+        for (Component c : identity) {
+            if (c instanceof JLabel l) text.add(plain(l.getText()));
+            // Never copy editable control values (including a previously entered code).
+            if (c instanceof JTextComponent t && !t.isEditable() && !(t instanceof JPasswordField)) {
+                try { text.add(plain(t.getDocument().getText(0, t.getDocument().getLength()))); }
+                catch (javax.swing.text.BadLocationException ignored) { supported = false; }
+            }
+            if (c instanceof JTextField f && f.isEditable()) inputs.add(f);
+            if (c instanceof JComboBox<?> box) {
+                if (box.isEditable()) supported = false;
+                selections.add(box);
+            }
+            if (c instanceof JButton b && !plain(b.getText()).isEmpty()
+                && !plain(b.getText()).equalsIgnoreCase("Help"))
+                actions.add(new Action(b, plain(b.getText()), null));
+            // A radio button changes the authentication method; make that a separate reviewed step.
+            if (c instanceof JRadioButton b && !b.isSelected() && b.isEnabled())
+                actions.add(new Action(b, plain(b.getText()), null));
+            if (c instanceof JCheckBox || c instanceof JList<?> || c instanceof JTree
+                || c instanceof JTable || c instanceof JTextArea t && t.isEditable()) supported = false;
+            if (c instanceof JEditorPane pane && pane.getDocument() instanceof HTMLDocument doc
+                && pane.getHyperlinkListeners().length > 0) {
+                for (var link = doc.getIterator(HTML.Tag.A); link.isValid(); link.next()) {
+                    Object href = link.getAttributes().getAttribute(HTML.Attribute.HREF);
+                    if (href == null) continue;
+                    try {
+                        String name = plain(doc.getText(link.getStartOffset(), link.getEndOffset() - link.getStartOffset()));
+                        if (!name.isEmpty() && !name.equalsIgnoreCase("Help"))
+                            actions.add(new Action(pane, name, href.toString()));
+                    } catch (javax.swing.text.BadLocationException ignored) { supported = false; }
+                }
+            }
+        }
+        String prompt = "IB Gateway is asking for input. Choose the action to perform in Gateway. "
+            + "If it is waiting for IBKR Mobile, approve in that app; this form will close when Gateway continues. "
+            + "Leave response fields empty when choosing Cancel or changing authentication method.\n\n"
+            + String.join("\n", text);
+        request = JSON.createObjectNode().put("method", "challenge").put("prompt", prompt);
+        request.putObject("context").put("step", "gateway_dialog");
+        var fields = request.putArray("fields");
+        if (inputs.size() > 4 || selections.size() > 4 || actions.size() > 32
+            || prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 4096) supported = false;
+        for (int i = 0; i < inputs.size(); i++) {
+            String name = label(inputs.get(i), identity, "Authentication response " + (i + 1));
+            if (name.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 200) supported = false;
+            fields.addObject().put("id", "auth_input_" + (i + 1)).put("label", name)
+                .put("kind", "secret").put("required", false);
+        }
+        for (int i = 0; i < selections.size(); i++) {
+            JComboBox<?> box = selections.get(i);
+            var field = fields.addObject().put("id", "auth_choice_" + (i + 1))
+                .put("label", label(box, identity, "Authentication method " + (i + 1)))
+                .put("kind", "choice").put("selected_index", box.getSelectedIndex());
+            var choices = field.putArray("choices");
+            if (box.getItemCount() == 0 || box.getItemCount() > 32) supported = false;
+            for (int j = 0; j < box.getItemCount(); j++) choices.add((j + 1) + ": " + plain(String.valueOf(box.getItemAt(j))));
+        }
+        if (!actions.isEmpty()) {
+            var choices = fields.addObject().put("id", "auth_action").put("label", "Gateway action")
+                .put("kind", "choice").putArray("choices");
+            for (int i = 0; i < actions.size(); i++) choices.add((i + 1) + ": " + actions.get(i).label());
+        }
+        for (JsonNode field : fields) {
+            if (field.path("label").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 200) supported = false;
+            for (JsonNode choice : field.path("choices")) {
+                if (choice.asText().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 1024) supported = false;
+            }
+        }
+        if (request.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 60000) supported = false;
+    }
+
+    boolean supported() { return supported; }
+    boolean actionable() { return supported && !actions.isEmpty(); }
+
+    boolean same(AuthPrompt other) {
+        return other != null && window == other.window && identity.equals(other.identity)
+            && supported == other.supported && actions.equals(other.actions) && request.equals(other.request);
+    }
+
+    boolean current(ApiConfiguration configuration, Window login) { return same(find(configuration, login)); }
+
+    boolean apply(ObjectNode values) {
+        // Called on the EDT only after comparing the exact window, controls and prompt.
+        JsonNode fields = request.path("fields");
+        for (JsonNode field : fields) {
+            String value = values.path(field.path("id").asText()).asText();
+            if (field.path("required").asBoolean(true) && value.isEmpty()) return false;
+            if (field.has("choices") && !value.isEmpty()) {
+                boolean valid = false;
+                for (JsonNode choice : field.path("choices")) if (choice.asText().equals(value)) valid = true;
+                if (!valid) return false;
+            }
+        }
+        for (int i = 0; i < selections.size(); i++) {
+            String chosen = values.path("auth_choice_" + (i + 1)).asText();
+            if (!selections.get(i).isShowing() || !selections.get(i).isEnabled()) return false;
+            int index = Integer.parseInt(chosen.substring(0, chosen.indexOf(':'))) - 1;
+            JComboBox<?> box = selections.get(i);
+            if (index != box.getSelectedIndex()) {
+                // Changing method can itself open a modal. Review its resulting controls
+                // in a fresh form before delivering a code or activating another action.
+                SwingUtilities.invokeLater(() -> {
+                    if (window.isShowing() && same(new AuthPrompt(window)) && box.isEnabled()) box.setSelectedIndex(index);
+                });
+                return true;
+            }
+        }
+        if (!same(new AuthPrompt(window))) return false;
+        String selected = values.path("auth_action").asText();
+        Action action = actions.get(Integer.parseInt(selected.substring(0, selected.indexOf(':'))) - 1);
+        for (int i = 0; i < inputs.size(); i++) {
+            String value = values.path("auth_input_" + (i + 1)).asText();
+            if (!value.isEmpty()) {
+                if (!inputs.get(i).isShowing() || !inputs.get(i).isEnabled()) return false;
+                inputs.get(i).setText(value);
+            }
+        }
+        if (!action.control().isShowing() || !action.control().isEnabled()) return false;
+        // Modal callbacks may never return until a subsequent prompt is answered.
+        SwingUtilities.invokeLater(() -> {
+            if (window.isShowing() && same(new AuthPrompt(window)) && action.control().isEnabled()) action.click();
+        });
+        return true;
+    }
+}

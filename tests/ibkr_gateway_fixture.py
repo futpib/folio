@@ -105,6 +105,26 @@ def gateway(port, directory, env_file):
         values.update(reply["values"])
     assert values == {"username": "fixture-user", "password": "fixture-password"}
     values.clear()
+    if (directory / "auth_followup").exists():
+        if ident is not None:
+            send(method="result", challenge_id=ident, outcome="succeeded")
+            assert receive()["type"] == "recorded"
+        send(method="diagnostic", stage="waiting_auth_input", ui="modal_dialog")
+        send(
+            method="challenge",
+            prompt="Fixture Gateway asks for a device code.",
+            fields=[
+                {"id": "auth_input_1", "label": "Device code", "kind": "secret"},
+                {"id": "auth_action", "label": "Action", "kind": "choice", "choices": ["Submit"]},
+            ],
+        )
+        ident = receive()["challenge_id"]
+        reply = receive()
+        if reply.get("values") is None:
+            time.sleep(600)
+        assert reply["values"] == {"auth_input_1": "fixture-code", "auth_action": "Submit"}
+        reply["values"].clear()
+        (directory / "auth_answered").touch()
     send(method="status", state="working")
     assert receive()["type"] == "recorded"
     if greeting.get("diagnostics"):

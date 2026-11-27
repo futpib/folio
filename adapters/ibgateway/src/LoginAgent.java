@@ -25,6 +25,8 @@ public final class LoginAgent {
     private static volatile boolean busy;
     private static volatile Window suppressed;
     private static volatile Login login;
+    private static volatile AuthPrompt authPrompt;
+    private static volatile AuthPrompt suppressedPrompt;
     private static volatile String status = "starting";
     private static boolean diagnostics;
     private static volatile boolean watchingStartup;
@@ -57,7 +59,7 @@ public final class LoginAgent {
                         line.append((char)c);
                     }
                     JsonNode message = JSON.readTree(line.toString());
-                    if (message.path("type").asText().equals("retry")) { suppressed = null; }
+                    if (message.path("type").asText().equals("retry")) { suppressed = null; suppressedPrompt = null; }
                     else { replies.put(message); }
                 }
             } catch (Exception ignored) { Runtime.getRuntime().halt(1); }
@@ -108,9 +110,10 @@ public final class LoginAgent {
 
     private static void scan() {
         login = findLogin();
+        authPrompt = AuthPrompt.find(apiConfiguration, login == null ? null : login.window());
         if (login != null) {
             apiConfiguration.reset(); apiConfigured = false;
-        } else {
+        } else if (authPrompt == null) {
             try {
                 apiConfigured = apiConfiguration.tick();
                 configurationStage = apiConfiguration.stage();
@@ -123,10 +126,21 @@ public final class LoginAgent {
         observe();
         if (busy) return;
         Login found = login;
-        if (found != null && found.window() != suppressed) {
+        if (authPrompt != null && !authPrompt.same(suppressedPrompt)) {
+            busy = true;
+            worker.submit(() -> {
+                try { if (!completeLogin()) suppressedPrompt = authPrompt; }
+                catch (Exception ignored) {
+                    suppressedPrompt = authPrompt;
+                    try { diagnose("login_error"); setStatus("failed"); } catch (Exception ignoredAgain) {}
+                }
+                finally { watchingStartup = false; busy = false; }
+            });
+        } else if (authPrompt == null && found != null && found.window() != suppressed) {
+            suppressedPrompt = null;
             busy = true;
             worker.submit(() -> authenticate(found));
-        } else if (found == null) {
+        } else if (authPrompt == null && found == null) {
             suppressed = null;
             busy = true;
             worker.submit(() -> {
@@ -142,7 +156,8 @@ public final class LoginAgent {
     }
 
     private static String startupStage() {
-        return login != null ? "waiting_login_completion"
+        return authPrompt != null ? authPrompt.supported() ? "waiting_auth_input" : "unsupported_auth_prompt"
+            : login != null ? "waiting_login_completion"
             : apiConfigured ? "waiting_api_handshake" : configurationStage;
     }
 
@@ -234,18 +249,24 @@ public final class LoginAgent {
                 boolean withdrawing = false;
                 while (true) {
                     answer = replies.poll(500, TimeUnit.MILLISECONDS);
+                    if (answer != null && answer.path("type").asText().equals("error")) throw new IOException("broker rejected request");
                     if (answer != null && answer.path("type").asText().equals("answered")) break;
-                    if (!withdrawing && (login == null || login.window() != target.window())) {
+                    if (!withdrawing && (login == null || login.window() != target.window() || authPrompt != null)) {
                         send(JSON.createObjectNode().put("method", "withdraw").put("challenge_id", id));
                         withdrawing = true;
                     }
                 }
                 if (!id.equals(answer.path("challenge_id").asText())) throw new IOException("unexpected answer");
                 JsonNode supplied = answer.path("values");
+                if (withdrawing) {
+                    receive("recorded");
+                    if (supplied.isObject()) ((ObjectNode)supplied).removeAll();
+                    return;
+                }
                 if (!supplied.isObject()) { diagnose("credentials_declined"); suppressed = target.window(); return; }
                 answered = true;
                 try {
-                    if (withdrawing || login == null || login.window() != target.window()) {
+                    if (login == null || login.window() != target.window()) {
                         result(id, "cancelled"); return;
                     }
                     for (JsonNode field : fields) {
@@ -261,25 +282,21 @@ public final class LoginAgent {
             SwingUtilities.invokeAndWait(() -> {
                 Login current = findLogin();
                 if (current == null || current.window() != target.window() || current.password() != target.password()) return;
+                if (AuthPrompt.find(apiConfiguration, current.window()) != null) return;
                 current.username().setText(credentials.path("username").asText());
                 current.password().setText(credentials.path("password").asText());
-                if (current.submit().isEnabled()) { current.submit().doClick(); submitted[0] = true; }
+                if (current.submit().isEnabled()) {
+                    // Do not wait inside a login callback that opens a modal authentication dialog.
+                    SwingUtilities.invokeLater(current.submit()::doClick); submitted[0] = true;
+                }
             });
             values.removeAll();
             if (!submitted[0]) { diagnose("login_not_submitted"); result(id, "failed"); setStatus("failed"); suppressed = target.window(); return; }
             diagnose("credentials_submitted");
-            watchingStartup = true;
+            // Each form records delivery, leaving the channel free for follow-up authentication.
+            result(id, "succeeded"); id = null;
             setStatus("working");
-            long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
-            while (System.nanoTime() < deadline) {
-                if (login == null && apiReady()) {
-                    watchingStartup = false; diagnose("ready");
-                    result(id, "succeeded"); setStatus("ready"); return;
-                }
-                Thread.sleep(1000);
-            }
-            watchingStartup = false; diagnose("login_timeout");
-            result(id, "failed"); setStatus("failed"); suppressed = target.window();
+            if (!completeLogin()) { suppressed = target.window(); suppressedPrompt = authPrompt; }
         } catch (Exception ignored) {
             // Neither application errors nor credential values go to logs or stdout.
             if (answered && id != null) {
@@ -294,6 +311,71 @@ public final class LoginAgent {
             SwingUtilities.invokeLater(() -> target.password().setText(""));
             busy = false;
         }
+    }
+
+    private static boolean completeLogin() throws Exception {
+        watchingStartup = true;
+        setStatus("working");
+        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
+        AuthPrompt handled = null;
+        while (System.nanoTime() < deadline) {
+            AuthPrompt prompt = authPrompt;
+            if (prompt != null && !prompt.supported()) {
+                watchingStartup = false; diagnose("unsupported_auth_prompt"); setStatus("failed"); return false;
+            }
+            if (prompt == null) handled = null;
+            else if (prompt.actionable() && !prompt.same(handled)) {
+                if (!answerPrompt(prompt)) return false;
+                handled = prompt;
+            }
+            if (authPrompt == null && login == null && apiReady()) {
+                watchingStartup = false; diagnose("ready"); setStatus("ready"); return true;
+            }
+            Thread.sleep(200);
+        }
+        watchingStartup = false; diagnose("login_timeout"); setStatus("failed"); return false;
+    }
+
+    private static boolean answerPrompt(AuthPrompt target) throws Exception {
+        diagnose("waiting_auth_input");
+        send(target.request);
+        String id = receive("opened").path("challenge_id").asText();
+        boolean withdrawing = false;
+        JsonNode answer;
+        while (true) {
+            answer = replies.poll(200, TimeUnit.MILLISECONDS);
+            if (answer != null && answer.path("type").asText().equals("error")) throw new IOException("broker rejected request");
+            if (answer != null && answer.path("type").asText().equals("answered")) break;
+            if (!withdrawing && !target.same(authPrompt)) {
+                send(JSON.createObjectNode().put("method", "withdraw").put("challenge_id", id));
+                withdrawing = true;
+            }
+        }
+        if (!id.equals(answer.path("challenge_id").asText())) throw new IOException("unexpected answer");
+        JsonNode supplied = answer.path("values");
+        if (withdrawing) {
+            // The withdrawal acknowledgement belongs to this step, not the next form's result.
+            receive("recorded");
+            if (supplied.isObject()) ((ObjectNode)supplied).removeAll();
+            return true;
+        }
+        if (!supplied.isObject()) {
+            watchingStartup = false; diagnose("auth_input_declined"); setStatus("failed"); return false;
+        }
+        boolean[] applied = {false};
+        try {
+            diagnose("submitting_auth_input");
+            SwingUtilities.invokeAndWait(() -> {
+                if (target.current(apiConfiguration, login == null ? null : login.window()))
+                    applied[0] = target.apply((ObjectNode)supplied);
+            });
+        } finally { ((ObjectNode)supplied).removeAll(); }
+        result(id, applied[0] ? "succeeded" : "cancelled");
+        if (!applied[0] && target.same(authPrompt)) {
+            watchingStartup = false; diagnose("auth_input_not_submitted"); setStatus("failed"); return false;
+        }
+        diagnose(applied[0] ? "auth_input_submitted" : "auth_prompt_changed");
+        return true;
     }
 
     private static boolean apiReady() {

@@ -57,12 +57,14 @@ uv run folio setup
 The wizard adds or edits a named connection for Binance, BoG, Wolt or IBKR. It asks
 for provider settings, sync limits, the local HTTP port and data directory, then
 validates the result and installs/starts the user service. IBKR connections reuse
-an existing Gateway/TWS configuration and its exposure policy. Gateway installation
-and its first login remain covered by the [IBKR setup guide](../README.md#include-headless-gateway-sign-in-through-zond).
+an existing Gateway/TWS API configuration and its exposure policy. Folio can also
+[launch a headless IB Gateway on demand](#on-demand-ib-gateway); a separate Gateway
+service is optional.
 Browser connections need Chromium. If Zond is installed and configured, setup
 registers credential recipients and preserves its existing SSH policy and
-other recipients. Existing Gateway or custom legacy adapters must first migrate
-to their own service using Zond's `credential-adapter` bridge. Without Zond, setup
+other recipients. Existing legacy Gateway adapters must first be stopped and
+removed or migrated to an independent supervisor; setup preserves custom bindings.
+Without Zond, setup
 still starts Folio; missing credentials then produce an actionable login error.
 
 Give a name to edit one connection. Add `--yes` to use existing values or defaults
@@ -138,6 +140,61 @@ can also set a path to an existing private key. Inline PEMs remain supported in
 authentication rejection, as described below.
 
 After setup, check the connection with `folio sync NAME`, then `folio read NAME RESOURCE`.
+
+## On-demand IB Gateway
+
+Install `ib-tws`, a JDK 17+, Xvfb and xauth, then opt in on the machine running
+Folio. Select the existing session directory and the intended paper/live mode:
+
+```sh
+uv run folio setup ibkr --yes \
+  --ibkr-config ~/.config/ibkr-tws-http/config.toml \
+  --ibkr-gateway live --gateway-settings-dir ~/.ib-gateway-live
+uv run folio read ibkr positions --live --verbose
+```
+
+The TWS API port still comes from `ibkr_config`; it must differ from Folio's HTTP
+port. Setup does not guess a new API port or change your exposure policy. Use
+`--gateway-home /path/to/ib-tws` for a nonstandard installation. The equivalent
+configuration is:
+
+```toml
+[connections.ibkr]
+provider = "ibkr"
+ibkr_config = "~/.config/ibkr-tws-http/config.toml"
+credential_adapter = true
+
+[connections.ibkr.gateway]
+mode = "live"
+settings_dir = "~/.ib-gateway-live"
+home = "/usr/share/ib-tws"
+startup_timeout_seconds = 300
+```
+
+The first live API operation or sync starts Gateway if its API socket is absent.
+Folio waits for the authenticated TWS API connection, including its client ID;
+an open TCP port alone is not readiness. Concurrent reads share the process.
+Cached reads, health/status checks and daemon startup do not launch Gateway.
+Existing running Gateway/TWS sessions are reused and left running when Folio
+stops. A Gateway launched by Folio stays alive for later reads, is stopped with
+Folio, and is restarted on the next read if it has exited. Failed, timed-out or
+cancelled startup cleans up its process group and pending credential form.
+
+The bundled launcher reads `IBKR_USERNAME` and `IBKR_PASSWORD` from `.env.local`.
+With `credential_adapter = true`, `folio setup --yes` registers `folio-ibkr` with
+Zond and asks only for missing fields. IBKR Mobile approval still happens in IBKR
+Mobile. With complete local credentials, Zond is not contacted; set
+`credential_adapter = false` to use only local credentials. Failed or declined
+sign-in is reported to the caller; another read can retry it.
+
+Only one connection may manage a given API port or settings directory. Additional
+IBKR connections can share that Gateway with distinct client IDs and no `gateway`
+table. The launcher locks its settings directory and Folio locks the API port
+while it owns the child. Stop any older launcher using that directory before
+enabling on-demand startup. Remove the `gateway` table and set
+`credential_adapter = false` to return to an externally managed session.
+Changing the managed Gateway mode or settings directory invalidates its cached
+account data until the next sync.
 
 ## Persistent installation
 

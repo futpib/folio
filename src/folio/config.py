@@ -19,6 +19,37 @@ BINANCE_ACCOUNT_MODES = ("auto", "classic", "portfolio", "portfolio_pro", "portf
 
 
 @dataclass(frozen=True)
+class GatewaySettings:
+    mode: str
+    settings_dir: Path
+    home: Path = Path("/usr/share/ib-tws")
+    startup_timeout_seconds: int = 300
+
+    @classmethod
+    def load(cls, data, path):
+        if not isinstance(data, dict) or data.keys() - {
+            "mode",
+            "settings_dir",
+            "home",
+            "startup_timeout_seconds",
+        }:
+            raise ConfigError("unknown IB Gateway settings")
+        if data.get("mode") not in ("paper", "live"):
+            raise ConfigError("gateway.mode must explicitly select paper or live")
+        paths = {}
+        for key, default in (("settings_dir", None), ("home", "/usr/share/ib-tws")):
+            value = data.get(key, default)
+            if not isinstance(value, str) or not value or "\x00" in value:
+                raise ConfigError(f"gateway.{key} must name a directory")
+            value = Path(value).expanduser()
+            paths[key] = (value if value.is_absolute() else path.parent / value).resolve()
+        timeout = data.get("startup_timeout_seconds", 300)
+        if type(timeout) is not int or not 1 <= timeout <= 300:
+            raise ConfigError("gateway.startup_timeout_seconds must be between 1 and 300")
+        return cls(data["mode"], paths["settings_dir"], paths["home"], timeout)
+
+
+@dataclass(frozen=True)
 class BinanceSettings:
     markets: tuple[str, ...] = ("spot", "usdm")
     spot_symbols: tuple[str, ...] = ()
@@ -99,6 +130,7 @@ class Connection:
     min_sync_seconds: int = 300
     max_pages: int = 100
     binance: BinanceSettings | None = None
+    gateway: GatewaySettings | None = None
 
     @property
     def resources(self) -> tuple[str, ...]:
@@ -161,6 +193,7 @@ class Settings:
                 "min_sync_seconds",
                 "max_pages",
                 "binance",
+                "gateway",
             }:
                 raise ConfigError(f"unknown configuration for connection {name}")
             provider = item.get("provider")
@@ -168,6 +201,9 @@ class Settings:
                 raise ConfigError(f"unknown provider for {name}")
             if "binance" in item and provider != "binance":
                 raise ConfigError("binance settings require the Binance provider")
+            if "gateway" in item and provider != "ibkr":
+                raise ConfigError("gateway settings require the IBKR provider")
+            gateway = GatewaySettings.load(item["gateway"], path) if "gateway" in item else None
             binance = (
                 BinanceSettings.load(item.get("binance", {})) if provider == "binance" else None
             )
@@ -189,8 +225,10 @@ class Settings:
                 if type(value) is not int or not low <= value <= high:
                     raise ConfigError(f"{name}.{key} must be between {low} and {high}")
             broker = item.get("credential_adapter", False)
-            if type(broker) is not bool or (broker and provider == "ibkr"):
-                raise ConfigError("credential_adapter is a boolean for browser or API connections")
+            if type(broker) is not bool:
+                raise ConfigError("credential_adapter must be a boolean")
+            if broker and provider == "ibkr" and gateway is None:
+                raise ConfigError("IBKR credential_adapter requires an on-demand gateway")
             connections.append(
                 Connection(
                     name,
@@ -200,8 +238,22 @@ class Settings:
                     item.get("min_sync_seconds", 300),
                     item.get("max_pages", 100),
                     binance,
+                    gateway,
                 )
             )
+        managed_ports, managed_settings = set(), set()
+        for connection in connections:
+            if connection.gateway is not None:
+                api_port = IbkrSettings.load(connection.ibkr_config).tws.port
+                directory = connection.gateway.settings_dir
+                if api_port == port:
+                    raise ConfigError("IB Gateway API and Folio HTTP need different ports")
+                if api_port in managed_ports or directory in managed_settings:
+                    raise ConfigError(
+                        "only one connection may launch a Gateway per port/settings_dir"
+                    )
+                managed_ports.add(api_port)
+                managed_settings.add(directory)
         if not connections:
             raise ConfigError("configure at least one [connections.NAME]")
         chromium = data.get("browser", {}).get("executable")

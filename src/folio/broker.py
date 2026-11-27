@@ -289,15 +289,15 @@ class ServiceBroker:
             raise self.failure()
         return body
 
-    async def challenge(self, provider, fields, page_origin):
+    async def challenge(self, provider, fields, page_origin, *, prompt=None, context=None):
         await self.connect()
         emit("credentials_requested", source="zond")
         request = await self.send(
             "challenge",
             origin=page_origin,
-            prompt=f"Sign in to {provider} for Folio read access.",
+            prompt=prompt or f"Sign in to {provider} for Folio read access.",
             fields=fields,
-            context={"provider": provider, "purpose": "Read account history"},
+            context=context or {"provider": provider, "purpose": "Read account history"},
             timeout_secs=300,
         )
         try:

@@ -103,7 +103,7 @@ def create_app(settings: Settings, *, connectors=None) -> FastAPI:
         if connectors is not None
         else {
             c.id: (
-                IbkrConnector(c)
+                IbkrConnector(c, settings=settings)
                 if c.provider == "ibkr"
                 else BinanceConnector(c, brokers.get(c.id))
                 if c.provider == "binance"

@@ -1,18 +1,32 @@
 from __future__ import annotations
 
 import httpx
+from fastapi.responses import JSONResponse
 
 from ibkr_tws_http.app import create_app
 from ibkr_tws_http.config import Settings as IbkrSettings
 
 from .calls import CallRequest, response_result, target
 from .config import Connection
-from .models import ConnectorError, Record, Snapshot
+from .gateway import GatewayFailed, GatewayProcess, OnDemandGateway
+from .models import ConnectorError, LoginRequired, Record, Snapshot
 
 
 class IbkrConnector:
-    def __init__(self, connection: Connection, app=None):
-        self.app = app or create_app(IbkrSettings.load(connection.ibkr_config))
+    def __init__(self, connection: Connection, app=None, *, settings=None):
+        if app is None:
+            ibkr = IbkrSettings.load(connection.ibkr_config)
+            gateway = None
+            if connection.gateway is not None:
+                gateway = OnDemandGateway(ibkr.tws, GatewayProcess(settings, connection, ibkr.tws))
+            app = create_app(ibkr, gateway)
+        self.app = app
+
+        @app.exception_handler(ConnectorError)
+        async def startup_error(request, error):
+            return JSONResponse(
+                status_code=503, content={"detail": str(error), "error_code": error.code}
+            )
 
     async def call(self, request: CallRequest):
         if request.public:
@@ -47,6 +61,14 @@ class IbkrConnector:
             ):
                 response = await client.get(f"/v1/{route}")
                 if response.status_code != 200:
+                    body = response.json()
+                    if body.get("error_code") in {"gateway_failed", "login_required"}:
+                        error = (
+                            LoginRequired
+                            if body["error_code"] == "login_required"
+                            else GatewayFailed
+                        )
+                        raise error(body["detail"])
                     raise ConnectorError(
                         "IBKR read failed. Check Gateway connectivity and the IBKR exposure policy."
                     )

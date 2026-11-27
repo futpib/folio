@@ -3,17 +3,16 @@ import java.lang.reflect.*;
 import javax.swing.SwingUtilities;
 import ibgateway.*;
 
-/** Test-only session bootstrap for the installed Gateway 10.51, without remote login. */
+/** Test-only session bootstrap for the installed Gateway 10.52, without remote login. */
 final class GatewaySession {
     private final aw frame;
     private jsetting.ApiSettings settings;
 
     GatewaySession(Window window, Runnable ready) throws Exception {
         ax login = (ax)window;
-        var credentials = new twslaunch.jclient.login.x("test-user",
+        var credentials = new twslaunch.jclient.login.u("test-user",
             twslaunch.jutils.az.a("test-gateway-password".toCharArray()));
-        login.a().ap().a(credentials); login.a().ao().a(credentials);
-        twslaunch.jsetting.J.b(login.a().ap().b().a(), login.a().ap().b().b());
+        login.a().an().a(credentials); login.a().ao().a(credentials);
         frame = new aw(login);
         GatewayAdapter.a(frame);
         Method initialize = aw.class.getDeclaredMethod("j");
@@ -25,7 +24,7 @@ final class GatewaySession {
             try {
                 Method getter = GatewayAdapter.class.getDeclaredMethod("f");
                 getter.setAccessible(true);
-                jclient.gh control = (jclient.gh)getter.invoke(null);
+                jclient.gi control = (jclient.gi)getter.invoke(null);
                 settings = control.R().P();
                 field("m_port").set(settings, 14001);
                 field("m_readOnlyApi").set(settings, false);

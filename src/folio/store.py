@@ -107,6 +107,12 @@ class Store:
             if connection.ibkr_config is not None
             else None
         )
+        if revision is not None and connection.gateway is not None:
+            revision = hashlib.sha256(
+                json.dumps(
+                    [revision, connection.gateway.mode, str(connection.gateway.settings_dir)]
+                ).encode()
+            ).hexdigest()
         with self.db() as db:
             existing = db.execute(
                 "SELECT provider FROM connections WHERE id=?", (connection.id,)
@@ -122,7 +128,7 @@ class Store:
                     "SELECT revision FROM connection_revisions WHERE id=?", (connection.id,)
                 ).fetchone()
                 if previous is None or previous[0] != revision:
-                    # Cached IBKR data must never outlive a narrowed exposure policy.
+                    # Cached IBKR data must never outlive a policy or Gateway session change.
                     db.execute("DELETE FROM records WHERE connection=?", (connection.id,))
                     db.execute("DELETE FROM snapshots WHERE connection=?", (connection.id,))
                     db.execute(

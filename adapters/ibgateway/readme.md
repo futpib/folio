@@ -1,5 +1,12 @@
 # IB Gateway without VNC
 
+Folio can launch this adapter itself on demand, keep it alive across reads and
+clean up its process group on shutdown. See the
+[Folio setup guide](../../docs/folio.md#on-demand-ib-gateway). The launcher holds
+an exclusive settings-directory lock for the lifetime of Gateway. The external
+supervisor examples below are for independently managed deployments; legacy
+`[credential_adapters]` configuration requires migration on current Zond.
+
 This optional integration belongs to `ibkr-tws-http` and uses zondd's generic
 [application-input protocol](https://github.com/futpib/zondd/blob/master/adapters/readme.md).
 It runs separately from the HTTP server; the server never receives credentials.
@@ -114,6 +121,21 @@ service for lifecycle cleanup after a daemon crash.
 
 ## Verification
 
+The Folio lifecycle path has standalone CLI/TWS tests plus optional real Zond
+and installed-Gateway checks:
+
+```sh
+uv run pytest tests/test_folio_gateway.py
+FOLIO_TEST_ZONDD=/usr/bin/zondd FOLIO_TEST_REAL_GATEWAY=1 \
+  uv run pytest tests/test_folio_gateway.py
+```
+
+The installed-Gateway test uses the real launcher, login controls and API settings
+inside a network namespace containing only loopback. Authentication and the TWS
+peer are test fixtures; this does not sign in to a live IBKR account. It verifies
+on-demand launch, waiting for simulated mobile approval, session reuse and
+cleanup of the Java/Xvfb process group.
+
 ```sh
 cargo build --manifest-path "$HOME/code/zondd/Cargo.toml" --workspace --bins
 python3 adapters/ibgateway/test/run.py --zondd "$HOME/code/zondd/target/debug/zondd"
@@ -155,7 +177,7 @@ agent** that replaces its login action. Android fills the original Swing control
 through the production adapter over SSH and Iroh. Dummy credentials are checked
 inside that action, and a test signal simulates accepting mobile authentication.
 The stub initializes Gateway's own offline session model, then opens its real
-post-login settings UI. The test bootstrap uses internal Gateway 10.51 classes
+post-login settings UI. The test bootstrap uses internal Gateway 10.52 classes
 and may need updating for another installed version; production automation uses
 Swing controls and does not depend on these internal classes.
 Both Gateway and the real HTTP server run in a private network namespace with

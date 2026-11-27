@@ -46,6 +46,11 @@ def add_commands(sub):
     setup.add_argument(
         "--ibkr-config", type=Path, help="existing Gateway/TWS config and exposure policy"
     )
+    setup.add_argument(
+        "--ibkr-gateway", choices=["paper", "live"], help="let Folio launch IB Gateway on demand"
+    )
+    setup.add_argument("--gateway-settings-dir", type=Path, help="IB Gateway session directory")
+    setup.add_argument("--gateway-home", type=Path, help="ib-tws installation directory")
     setup.add_argument("--browser-auth", choices=["zond", "browser"])
     setup.add_argument("--min-sync-seconds", type=int)
     setup.add_argument("--max-pages", type=int)
@@ -170,8 +175,16 @@ def candidate(args, path, original, *, interactive):
             raise ValueError(
                 "Binance market, symbol, history and key options require the Binance provider."
             )
-        if provider != "ibkr" and args.ibkr_config is not None:
-            raise ValueError("--ibkr-config requires the IBKR provider.")
+        if provider != "ibkr" and any(
+            value is not None
+            for value in (
+                args.ibkr_config,
+                args.ibkr_gateway,
+                args.gateway_settings_dir,
+                args.gateway_home,
+            )
+        ):
+            raise ValueError("IBKR configuration and Gateway options require the IBKR provider.")
         if provider not in {"bog", "wolt"} and args.browser_auth is not None:
             raise ValueError("--browser-auth requires BoG or Wolt.")
         for key, label, default in (
@@ -191,6 +204,20 @@ def candidate(args, path, original, *, interactive):
                 value = ask("Existing IBKR configuration (includes exposure policy)", value)
             if args.ibkr_config is not None or interactive or "ibkr_config" not in entry:
                 entry["ibkr_config"] = str(Path(value).expanduser().resolve())
+            if args.ibkr_gateway is not None:
+                gateway = table(entry, "gateway")
+                gateway["mode"] = args.ibkr_gateway
+                if "settings_dir" not in gateway:
+                    gateway["settings_dir"] = str(Path.home() / f".ib-gateway-{args.ibkr_gateway}")
+                entry["credential_adapter"] = True
+            for key, value in (
+                ("settings_dir", args.gateway_settings_dir),
+                ("home", args.gateway_home),
+            ):
+                if value is not None:
+                    if "gateway" not in entry:
+                        raise ValueError("Choose --ibkr-gateway paper or live first.")
+                    table(entry, "gateway")[key] = str(value.expanduser().resolve())
         else:
             auth = args.browser_auth or (
                 "zond" if entry.get("credential_adapter", True) else "browser"
@@ -255,6 +282,9 @@ def candidate(args, path, original, *, interactive):
     else:
         specific = (
             "ibkr_config",
+            "ibkr_gateway",
+            "gateway_settings_dir",
+            "gateway_home",
             "browser_auth",
             "markets",
             "spot_symbols",
@@ -314,6 +344,7 @@ def installer():
 def recipient_config(source, config, connections, settings=None):
     from .binance import credential_origins
     from .broker import provision_identity, read_identity, recipient_name
+    from .gateway import ORIGIN as IBKR_ORIGIN
     from .providers import LOGIN_ORIGINS
 
     settings = settings or Settings.from_data({"connections": connections}, config)
@@ -327,11 +358,13 @@ def recipient_config(source, config, connections, settings=None):
                 "key_sha256": hashlib.sha256(key.encode()).hexdigest(),
                 "field_ids": sorted(
                     (set(FIELDS[connection.provider]) - {"private_key_file"})
-                    | ({"otp"} if connection.provider != "binance" else set())
+                    | ({"otp"} if connection.provider in {"bog", "wolt"} else set())
                 ),
                 "origins": sorted(
                     credential_origins(connection.binance)
                     if connection.provider == "binance"
+                    else {IBKR_ORIGIN}
+                    if connection.provider == "ibkr"
                     else LOGIN_ORIGINS[connection.provider]
                 ),
             }
@@ -370,7 +403,7 @@ def recipient_config(source, config, connections, settings=None):
         if not name.startswith("folio-"):
             continue
         label = re.fullmatch(
-            r"Folio (binance|bog|wolt) \(([a-z][a-z0-9_-]{0,63})\)", item.get("label", "")
+            r"Folio (binance|bog|wolt|ibkr) \(([a-z][a-z0-9_-]{0,63})\)", item.get("label", "")
         )
         ident = label[2] if label else ""
         key_file = settings.state_dir / "zond" / f"{ident}.key"
@@ -540,7 +573,7 @@ def run(args):
                 raise ValueError(str(error)) from None
         if name:
             connection = settings.connection(name)
-            if connection.provider != "ibkr":
+            if connection.provider != "ibkr" or connection.gateway is not None:
                 print(
                     f"Credentials: folio credentials {connection.provider} "
                     "(or leave missing fields for Zond)."

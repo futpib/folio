@@ -398,6 +398,12 @@ needed.
 
 ## Gateway sign-in through zond
 
+Folio can own Gateway directly and launch it on the first live read or sync. Use
+`folio setup ibkr --yes --ibkr-gateway live --gateway-settings-dir ~/.ib-gateway-live`
+with your existing IBKR API configuration; see the
+[on-demand Gateway guide](docs/folio.md#on-demand-ib-gateway). No separate Gateway
+service is needed. The instructions below cover independently managed sessions.
+
 With public API v1, supervise this adapter independently using Zond's
 `credential-adapter` bridge. The legacy supervision instructions above apply to
 earlier zondd releases.

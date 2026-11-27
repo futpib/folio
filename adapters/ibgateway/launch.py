@@ -2,6 +2,7 @@
 """Run IB Gateway with a private zond protocol and an invisible display."""
 
 import argparse
+import fcntl
 import os
 import subprocess
 import sys
@@ -36,6 +37,24 @@ def main():
     java = args.gateway_home / "jre/bin/java"
     if not java.is_file():
         parser.error("install IB Gateway first")
+    args.settings_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock = os.open(
+        args.settings_dir / ".folio-gateway.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600
+    )
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(lock)
+        parser.error("another launcher owns this Gateway settings directory")
+    os.set_inheritable(lock, True)
+    try:
+        run_gateway(args, parser)
+    finally:
+        os.close(lock)
+
+
+def run_gateway(args, parser):
+    java = args.gateway_home / "jre/bin/java"
     if args.agent_jar is None:
         try:
             # Stdout and stdin belong to the private zond protocol, not build tools.
@@ -50,7 +69,6 @@ def main():
         args.agent_jar = ADAPTER / "build/zond-ibgateway.jar"
     if not args.agent_jar.is_file():
         parser.error(f"Gateway adapter JAR does not exist: {args.agent_jar}")
-    args.settings_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     command = [
         "/usr/bin/xvfb-run",
         "-a",

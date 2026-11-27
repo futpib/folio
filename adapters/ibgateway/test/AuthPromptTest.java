@@ -45,6 +45,7 @@ public final class AuthPromptTest {
             check(!choice.current(new ApiConfiguration(14002), null));
             panel.add(new JCheckBox("Unreviewed option")); dialog.pack();
             check(!new AuthPrompt(dialog).supported());
+            check(new AuthPrompt(dialog).issue().equals("checkbox"));
             panel.removeAll();
             JEditorPane link = new JEditorPane("text/html", "<html><a href='first'>Use another method</a></html>");
             link.setEditable(false); link.addHyperlinkListener(event -> {}); panel.add(link); dialog.pack();
@@ -52,6 +53,12 @@ public final class AuthPromptTest {
             check(linkPrompt.actionable());
             link.setText("<html><a href='second'>Use another method</a></html>");
             check(!linkPrompt.current(new ApiConfiguration(14002), null));
+            JDialog unrelated = new JDialog((Frame)null, "must-not-leave-ui");
+            unrelated.add(new JButton("A separate decision")); unrelated.pack(); unrelated.setVisible(true);
+            AuthPrompt ambiguous = AuthPrompt.find(new ApiConfiguration(14002), null);
+            check(!ambiguous.supported() && ambiguous.issue().equals("multiple_dialogs"));
+            unrelated.dispose();
+            check(AuthPrompt.find(new ApiConfiguration(14002), null).supported());
             dialog.dispose();
             choicesDialog = new JDialog((Frame)null, "Choose authentication");
             JPanel choicesPanel = new JPanel(); choicesDialog.add(choicesPanel);

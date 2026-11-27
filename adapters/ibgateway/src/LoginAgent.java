@@ -33,7 +33,7 @@ public final class LoginAgent {
     private static volatile boolean watchingStartup;
     private static volatile String phase = "waiting_login_window", ui = "no_window";
     private static volatile String configurationStage = "waiting_gateway_window";
-    private static String reportedPhase, reportedUi;
+    private static String reportedPhase, reportedUi, reportedIssue;
     private static final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "zond-gateway-login"); t.setDaemon(true); return t;
     });
@@ -175,12 +175,18 @@ public final class LoginAgent {
     }
 
     private static synchronized void diagnose(String next) throws IOException {
+        AuthPrompt prompt = authPrompt;
+        diagnose(next, next.equals("unsupported_auth_prompt") && prompt != null ? prompt.issue() : "none");
+    }
+
+    private static synchronized void diagnose(String next, String issue) throws IOException {
         phase = next;
-        if (!diagnostics || (next.equals(reportedPhase) && ui.equals(reportedUi))) return;
+        if (!diagnostics || (next.equals(reportedPhase) && ui.equals(reportedUi) && issue.equals(reportedIssue))) return;
         // Folio opts into one-way, fixed-vocabulary diagnostics. Never send UI text or values.
         String observedUi = ui;
-        send(JSON.createObjectNode().put("method", "diagnostic").put("stage", next).put("ui", observedUi));
-        reportedPhase = next; reportedUi = observedUi;
+        send(JSON.createObjectNode().put("method", "diagnostic").put("stage", next)
+            .put("ui", observedUi).put("prompt_issue", issue));
+        reportedPhase = next; reportedUi = observedUi; reportedIssue = issue;
     }
 
     private static synchronized void send(ObjectNode message) throws IOException {
@@ -325,7 +331,8 @@ public final class LoginAgent {
         while (System.nanoTime() < deadline) {
             AuthPrompt prompt = authPrompt;
             if (prompt != null && !prompt.supported()) {
-                watchingStartup = false; diagnose("unsupported_auth_prompt"); setStatus("failed"); return false;
+                watchingStartup = false;
+                diagnose("unsupported_auth_prompt", prompt.issue()); setStatus("failed"); return false;
             }
             if (prompt == null) {
                 handled = null;

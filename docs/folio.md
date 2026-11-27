@@ -244,6 +244,8 @@ The API configuration stages distinguish opening, locating controls, saving and
 verifying settings, followed by `waiting_api_handshake` and `ready`.
 `gateway_adapter_status` reports readiness changes; `gateway_startup_timeout`
 and the read's error include the last observed stage and UI state.
+`unsupported_auth_prompt` also reports a fixed `prompt_issue`, such as `checkbox`
+or `multiple_dialogs`, identifying why the adapter could not handle the prompt.
 
 Diagnostics contain fixed stage names, not usernames, passwords, window titles,
 dialog text, raw Gateway output or exception messages. Raw Gateway stdout/stderr

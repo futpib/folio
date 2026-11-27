@@ -58,6 +58,20 @@ STAGES = {
     "unsupported_auth_prompt",
 }
 UI_STATES = {"unknown", "no_window", "login_form", "modal_dialog", "window"}
+PROMPT_ISSUES = {
+    "none",
+    "multiple_dialogs",
+    "unreadable_text",
+    "editable_choice",
+    "checkbox",
+    "list",
+    "tree",
+    "table",
+    "editable_multiline_input",
+    "control_limit",
+    "choice_limit",
+    "text_limit",
+}
 
 
 class GatewayFailed(ConnectorError):
@@ -79,12 +93,14 @@ class GatewayProcess:
         # Gateway outlives individual reads, so its login events use a connection log.
         self.recorder = Recorder(Store(settings.state_dir), connection)
         self.stage, self.ui = "starting", "unknown"
+        self.prompt_issue = "none"
 
     def diagnostic(self, event, **fields):
         self.recorder.emit(
             event,
             stage=self.stage,
             ui=self.ui,
+            prompt_issue=self.prompt_issue,
             mode=self.options.mode,
             api_port=self.tws.port,
             pid=self.process.pid if self.process else None,
@@ -92,7 +108,10 @@ class GatewayProcess:
         )
 
     def last_stage(self):
-        return f"Last observed stage: {self.stage}; UI: {self.ui}; API port: {self.tws.port}."
+        issue = f" Prompt issue: {self.prompt_issue}." if self.prompt_issue != "none" else ""
+        return (
+            f"Last observed stage: {self.stage}; UI: {self.ui}; API port: {self.tws.port}.{issue}"
+        )
 
     def command(self):
         return [
@@ -158,6 +177,7 @@ class GatewayProcess:
             self.failure = None
             self.ready = False
             self.stage, self.ui = "starting", "unknown"
+            self.prompt_issue = "none"
             self.diagnostic("gateway_login_stage")
             await self.send(
                 type="ready", version=1, session_id=f"folio-{self.process.pid}", diagnostics=True
@@ -231,10 +251,17 @@ class GatewayProcess:
                     method = message.get("method")
                     if method == "diagnostic":
                         stage, ui = message.get("stage"), message.get("ui")
-                        if stage not in STAGES or ui not in UI_STATES:
+                        issue = message.get("prompt_issue", "none")
+                        if (
+                            stage not in STAGES
+                            or ui not in UI_STATES
+                            or not isinstance(issue, str)
+                            or issue not in PROMPT_ISSUES
+                            or (issue != "none" and stage != "unsupported_auth_prompt")
+                        ):
                             raise ValueError("unexpected Gateway diagnostic")
-                        if (stage, ui) != (self.stage, self.ui):
-                            self.stage, self.ui = stage, ui
+                        if (stage, ui, issue) != (self.stage, self.ui, self.prompt_issue):
+                            self.stage, self.ui, self.prompt_issue = stage, ui, issue
                             self.diagnostic("gateway_login_stage")
                     elif method == "status":
                         state = message.get("state")

@@ -127,14 +127,34 @@ def gateway(port, directory, env_file):
         (directory / "auth_answered").touch()
     send(method="status", state="working")
     assert receive()["type"] == "recorded"
+    unsupported = directory / "unsupported_prompt"
+    if unsupported.exists():
+        for _ in range(2):
+            send(
+                method="diagnostic",
+                stage="unsupported_auth_prompt",
+                ui="modal_dialog",
+                prompt_issue=unsupported.read_text(),
+                text="fixture-password",
+            )
+        send(method="status", state="failed")
+        assert receive()["type"] == "recorded"
+        time.sleep(600)
     if greeting.get("diagnostics"):
         for _ in range(2):
             send(
                 method="diagnostic",
                 stage="fixture-password"
                 if (directory / "bad_diagnostic").exists()
+                else "unsupported_auth_prompt"
+                if (directory / "bad_prompt_issue").exists()
                 else "waiting_login_completion",
                 ui="modal_dialog",
+                **(
+                    {"prompt_issue": "fixture-password"}
+                    if (directory / "bad_prompt_issue").exists()
+                    else {}
+                ),
                 text="fixture-password",
             )
     (directory / "submitted").touch()

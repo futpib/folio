@@ -23,7 +23,7 @@ final class AuthPrompt {
     private final List<Action> actions = new ArrayList<>();
     private final List<Component> identity;
     private final Action codeSubmit;
-    private boolean supported = true;
+    private String issue = "none";
 
     private record Action(Component control, String label, String href) {
         void click() {
@@ -52,7 +52,7 @@ final class AuthPrompt {
     }
 
     private static AuthPrompt unsupported(Window window) {
-        AuthPrompt result = new AuthPrompt(window); result.supported = false; return result;
+        AuthPrompt result = new AuthPrompt(window); result.issue = "multiple_dialogs"; return result;
     }
 
     private static List<Component> children(Container root) {
@@ -99,11 +99,11 @@ final class AuthPrompt {
             // Never copy editable control values (including a previously entered code).
             if (c instanceof JTextComponent t && !t.isEditable() && !(t instanceof JPasswordField)) {
                 try { text.add(plain(t.getDocument().getText(0, t.getDocument().getLength()))); }
-                catch (javax.swing.text.BadLocationException ignored) { supported = false; }
+                catch (javax.swing.text.BadLocationException ignored) { issue = "unreadable_text"; }
             }
             if (c instanceof JTextField f && f.isEditable()) inputs.add(f);
             if (c instanceof JComboBox<?> box) {
-                if (box.isEditable()) supported = false;
+                if (box.isEditable()) issue = "editable_choice";
                 selections.add(box);
             }
             if (c instanceof JButton b && !plain(b.getText()).isEmpty()
@@ -112,8 +112,11 @@ final class AuthPrompt {
             // A radio button changes the authentication method; make that a separate reviewed step.
             if (c instanceof JRadioButton b && !b.isSelected() && b.isEnabled())
                 actions.add(new Action(b, plain(b.getText()), null));
-            if (c instanceof JCheckBox || c instanceof JList<?> || c instanceof JTree
-                || c instanceof JTable || c instanceof JTextArea t && t.isEditable()) supported = false;
+            if (c instanceof JCheckBox) issue = "checkbox";
+            if (c instanceof JList<?>) issue = "list";
+            if (c instanceof JTree) issue = "tree";
+            if (c instanceof JTable) issue = "table";
+            if (c instanceof JTextArea t && t.isEditable()) issue = "editable_multiline_input";
             if (c instanceof JEditorPane pane && pane.getDocument() instanceof HTMLDocument doc
                 && pane.getHyperlinkListeners().length > 0) {
                 for (var link = doc.getIterator(HTML.Tag.A); link.isValid(); link.next()) {
@@ -123,7 +126,7 @@ final class AuthPrompt {
                         String name = plain(doc.getText(link.getStartOffset(), link.getEndOffset() - link.getStartOffset()));
                         if (!name.isEmpty() && !name.equalsIgnoreCase("Help"))
                             actions.add(new Action(pane, name, href.toString()));
-                    } catch (javax.swing.text.BadLocationException ignored) { supported = false; }
+                    } catch (javax.swing.text.BadLocationException ignored) { issue = "unreadable_text"; }
                 }
             }
         }
@@ -138,12 +141,12 @@ final class AuthPrompt {
         request = JSON.createObjectNode().put("method", "challenge").put("prompt", prompt);
         request.putObject("context").put("step", "gateway_dialog");
         var fields = request.putArray("fields");
-        if (inputs.size() > 4 || selections.size() > 4 || actions.size() > 32
-            || prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 4096) supported = false;
+        if (inputs.size() > 4 || selections.size() > 4 || actions.size() > 32) issue = "control_limit";
+        if (prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 4096) issue = "text_limit";
         for (int i = 0; i < inputs.size(); i++) {
             String name = codeSubmit != null ? "Mobile authenticator code"
                 : label(inputs.get(i), identity, "Authentication response " + (i + 1));
-            if (name.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 200) supported = false;
+            if (name.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 200) issue = "text_limit";
             fields.addObject().put("id", "auth_input_" + (i + 1)).put("label", name)
                 .put("kind", "secret").put("required", codeSubmit != null);
         }
@@ -153,7 +156,7 @@ final class AuthPrompt {
                 .put("label", label(box, identity, "Authentication method " + (i + 1)))
                 .put("kind", "choice").put("selected_index", box.getSelectedIndex());
             var choices = field.putArray("choices");
-            if (box.getItemCount() == 0 || box.getItemCount() > 32) supported = false;
+            if (box.getItemCount() == 0 || box.getItemCount() > 32) issue = "choice_limit";
             for (int j = 0; j < box.getItemCount(); j++) choices.add((j + 1) + ": " + plain(String.valueOf(box.getItemAt(j))));
         }
         if (!actions.isEmpty() && codeSubmit == null) {
@@ -162,19 +165,21 @@ final class AuthPrompt {
             for (int i = 0; i < actions.size(); i++) choices.add((i + 1) + ": " + actions.get(i).label());
         }
         for (JsonNode field : fields) {
-            if (field.path("label").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 200) supported = false;
+            if (field.path("label").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 200) issue = "text_limit";
             for (JsonNode choice : field.path("choices")) {
-                if (choice.asText().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 1024) supported = false;
+                if (choice.asText().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 1024) issue = "text_limit";
             }
         }
-        if (request.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 60000) supported = false;
+        if (request.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 60000) issue = "text_limit";
     }
 
-    boolean supported() { return supported; }
-    boolean actionable() { return supported && !actions.isEmpty(); }
+    // Fixed vocabulary only: these values may appear in ordinary logs and read errors.
+    String issue() { return issue; }
+    boolean supported() { return issue.equals("none"); }
+    boolean actionable() { return supported() && !actions.isEmpty(); }
 
     private Action mobileCodeSubmission(java.util.Set<String> text) {
-        if (!supported || inputs.size() != 1 || !selections.isEmpty() || actions.size() != 2
+        if (!supported() || inputs.size() != 1 || !selections.isEmpty() || actions.size() != 2
             || !(window instanceof JDialog dialog)
             || !plain(dialog.getTitle()).equals("Second Factor Authentication")
             || !text.contains("Enter Mobile Authenticator app code")) return null;
@@ -191,7 +196,7 @@ final class AuthPrompt {
     }
 
     private Action credentialErrorAcknowledgment() {
-        if (!supported || !inputs.isEmpty() || !selections.isEmpty()
+        if (!supported() || !inputs.isEmpty() || !selections.isEmpty()
             || !(window instanceof JDialog dialog)
             || !plain(dialog.getTitle()).equalsIgnoreCase("Unrecognized Username or Password")) return null;
         if (identity.stream().anyMatch(c -> c instanceof AbstractButton && !(c instanceof JButton))) return null;
@@ -216,7 +221,7 @@ final class AuthPrompt {
 
     boolean same(AuthPrompt other) {
         return other != null && window == other.window && identity.equals(other.identity)
-            && supported == other.supported && actions.equals(other.actions) && request.equals(other.request);
+            && issue.equals(other.issue) && actions.equals(other.actions) && request.equals(other.request);
     }
 
     boolean current(ApiConfiguration configuration, Window login) { return same(find(configuration, login)); }

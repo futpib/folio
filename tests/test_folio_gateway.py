@@ -173,15 +173,37 @@ def test_login_diagnostics_are_visible_before_live_read_finishes(configured, cap
         assert "fixture-password" not in logs and "fixture-user" not in logs
 
 
-def test_unknown_diagnostic_is_not_copied_into_errors_or_logs(configured, capsys):
+@pytest.mark.parametrize("invalid", ["bad_diagnostic", "bad_prompt_issue"])
+def test_unknown_diagnostic_is_not_copied_into_errors_or_logs(configured, capsys, invalid):
     config, directory = configured
     directory.mkdir()
-    (directory / "bad_diagnostic").touch()
+    (directory / invalid).touch()
     with TestClient(create_app(Settings.load(config))) as client:
         result = client.get("/v1/connections/ibkr/live/accounts").json()
         assert result["error"]["error_code"] == "gateway_failed"
         logs = client.get("/v1/connections/ibkr/logs").json()["items"]
         assert any(row["event"] == "gateway_login_failed" for row in logs)
+        assert "fixture-password" not in json.dumps([result, logs]) + capsys.readouterr().err
+
+
+@pytest.mark.parametrize("issue", ["checkbox", "multiple_dialogs"])
+def test_unsupported_prompt_reports_fixed_reason(configured, capsys, issue):
+    config, directory = configured
+    directory.mkdir()
+    (directory / "unsupported_prompt").write_text(issue)
+    with TestClient(create_app(Settings.load(config))) as client:
+        result = client.get("/v1/connections/ibkr/live/accounts").json()
+        assert result["error"]["error_code"] == "login_required"
+        assert f"Prompt issue: {issue}." in result["error"]["detail"]
+        logs = client.get("/v1/connections/ibkr/logs").json()["items"]
+        rejected = [
+            row
+            for row in logs
+            if row["event"] == "gateway_login_stage"
+            and row["fields"]["stage"] == "unsupported_auth_prompt"
+        ]
+        assert len(rejected) == 1
+        assert rejected[0]["fields"]["prompt_issue"] == issue
         assert "fixture-password" not in json.dumps([result, logs]) + capsys.readouterr().err
 
 

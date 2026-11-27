@@ -20,6 +20,7 @@ final class AuthPrompt {
     final ObjectNode request;
     private final List<JTextField> inputs = new ArrayList<>();
     private final List<JComboBox<?>> selections = new ArrayList<>();
+    private final List<JCheckBox> checkboxes = new ArrayList<>();
     private final List<Action> actions = new ArrayList<>();
     private final List<Component> identity;
     private final Action codeSubmit;
@@ -112,7 +113,7 @@ final class AuthPrompt {
             // A radio button changes the authentication method; make that a separate reviewed step.
             if (c instanceof JRadioButton b && !b.isSelected() && b.isEnabled())
                 actions.add(new Action(b, plain(b.getText()), null));
-            if (c instanceof JCheckBox) issue = "checkbox";
+            if (c instanceof JCheckBox box) checkboxes.add(box);
             if (c instanceof JList<?>) issue = "list";
             if (c instanceof JTree) issue = "tree";
             if (c instanceof JTable) issue = "table";
@@ -136,12 +137,14 @@ final class AuthPrompt {
                 + "Reject the form to cancel sign-in.\n\n"
             : "IB Gateway is asking for input. Choose the action to perform in Gateway. "
             + "If it is waiting for IBKR Mobile, approve in that app; this form will close when Gateway continues. "
-            + "Leave response fields empty when choosing Cancel or changing authentication method.\n\n")
+            + "Leave response fields empty when choosing Cancel or changing authentication method. "
+            + (selections.isEmpty() && checkboxes.isEmpty() ? ""
+                : "Changing an option will show the updated dialog before continuing. ") + "\n\n")
             + String.join("\n", text);
         request = JSON.createObjectNode().put("method", "challenge").put("prompt", prompt);
         request.putObject("context").put("step", "gateway_dialog");
         var fields = request.putArray("fields");
-        if (inputs.size() > 4 || selections.size() > 4 || actions.size() > 32) issue = "control_limit";
+        if (inputs.size() > 4 || selections.size() + checkboxes.size() > 4 || actions.size() > 32) issue = "control_limit";
         if (prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 4096) issue = "text_limit";
         for (int i = 0; i < inputs.size(); i++) {
             String name = codeSubmit != null ? "Mobile authenticator code"
@@ -158,6 +161,18 @@ final class AuthPrompt {
             var choices = field.putArray("choices");
             if (box.getItemCount() == 0 || box.getItemCount() > 32) issue = "choice_limit";
             for (int j = 0; j < box.getItemCount(); j++) choices.add((j + 1) + ": " + plain(String.valueOf(box.getItemAt(j))));
+        }
+        for (int i = 0; i < checkboxes.size(); i++) {
+            JCheckBox box = checkboxes.get(i);
+            String name = plain(box.getText());
+            if (name.isEmpty()) name = label(box, identity, "Checkbox " + (i + 1));
+            var field = fields.addObject().put("id", "auth_choice_" + (selections.size() + i + 1))
+                .put("label", name + " (currently " + (box.isSelected() ? "checked" : "unchecked")
+                    + (box.isEnabled() ? ")" : "; disabled)"))
+                .put("kind", "choice").put("selected_index", box.isEnabled() && box.isSelected() ? 1 : 0);
+            var choices = field.putArray("choices");
+            if (box.isEnabled()) choices.add("Unchecked").add("Checked");
+            else choices.add(box.isSelected() ? "Checked" : "Unchecked");
         }
         if (!actions.isEmpty() && codeSubmit == null) {
             var choices = fields.addObject().put("id", "auth_action").put("label", "Gateway action")
@@ -248,6 +263,19 @@ final class AuthPrompt {
                 // in a fresh form before delivering a code or activating another action.
                 SwingUtilities.invokeLater(() -> {
                     if (window.isShowing() && same(new AuthPrompt(window)) && box.isEnabled()) box.setSelectedIndex(index);
+                });
+                return true;
+            }
+        }
+        for (int i = 0; i < checkboxes.size(); i++) {
+            JCheckBox box = checkboxes.get(i);
+            boolean selected = values.path("auth_choice_" + (selections.size() + i + 1)).asText().equals("Checked");
+            if (selected != box.isSelected()) {
+                if (!box.isShowing() || !box.isEnabled()) return false;
+                // Checkbox callbacks can change the dialog or open another one. Apply
+                // only this reviewed change, then ask again before submitting anything.
+                SwingUtilities.invokeLater(() -> {
+                    if (window.isShowing() && same(new AuthPrompt(window)) && box.isEnabled()) box.doClick();
                 });
                 return true;
             }

@@ -12,6 +12,10 @@ public final class AuthPromptTest {
     private static JDialog rejectionDialog;
     private static JDialog mobileDialog;
     private static JPasswordField mobileCode;
+    private static JDialog checkboxDialog;
+    private static JCheckBox checkbox;
+    private static JPasswordField checkboxCode;
+    private static int checkboxChanges;
     private static int clicked;
     private static void check(boolean condition) { if (!condition) throw new AssertionError(); }
 
@@ -43,9 +47,12 @@ public final class AuthPromptTest {
             check(choice.request.path("fields").get(0).path("choices").get(1).asText().equals("2: Security code"));
             availableMethods.addItem("Another method");
             check(!choice.current(new ApiConfiguration(14002), null));
-            panel.add(new JCheckBox("Unreviewed option")); dialog.pack();
+            JCheckBox option = new JCheckBox("Reviewed option"); panel.add(option); dialog.pack();
+            check(new AuthPrompt(dialog).supported());
+            check(new AuthPrompt(dialog).request.path("fields").get(1).path("id").asText().equals("auth_choice_2"));
+            panel.add(new JList<>(new String[]{"Unsupported control"})); dialog.pack();
             check(!new AuthPrompt(dialog).supported());
-            check(new AuthPrompt(dialog).issue().equals("checkbox"));
+            check(new AuthPrompt(dialog).issue().equals("list"));
             panel.removeAll();
             JEditorPane link = new JEditorPane("text/html", "<html><a href='first'>Use another method</a></html>");
             link.setEditable(false); link.addHyperlinkListener(event -> {}); panel.add(link); dialog.pack();
@@ -141,6 +148,69 @@ public final class AuthPromptTest {
             check(new AuthPrompt(mobileDialog).apply(JSON.createObjectNode().put("auth_input_1", "246810")));
         });
         SwingUtilities.invokeAndWait(() -> check(clicked == 5 && !mobileDialog.isShowing()));
-        System.out.println("PASS: private inputs, stale controls, choices, acknowledgments, single-step authenticator");
+        testCheckboxes();
+        System.out.println("PASS: private inputs, stale controls, choices, checkboxes, acknowledgments, single-step authenticator");
+    }
+
+    private static void testCheckboxes() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            clicked = 0;
+            checkboxDialog = new JDialog((Frame)null, "Follow-up choice");
+            JPanel panel = new JPanel(); checkboxDialog.add(panel);
+            checkbox = new JCheckBox("Remember this choice");
+            checkbox.addActionListener(event -> checkboxChanges++); panel.add(checkbox);
+            checkboxCode = new JPasswordField(12); panel.add(checkboxCode);
+            JButton ok = new JButton("Continue"); ok.addActionListener(event -> clicked++); panel.add(ok);
+            checkboxDialog.pack(); checkboxDialog.setVisible(true);
+            AuthPrompt prompt = new AuthPrompt(checkboxDialog);
+            check(prompt.actionable() && !checkbox.isSelected() && checkboxChanges == 0);
+            var field = prompt.request.path("fields").get(1);
+            check(field.path("label").asText().equals("Remember this choice (currently unchecked)"));
+            check(field.path("selected_index").asInt() == 0);
+            check(!prompt.apply(JSON.createObjectNode().put("auth_action", "1: Continue")));
+            check(!prompt.apply(JSON.createObjectNode().put("auth_choice_1", "unknown").put("auth_action", "1: Continue")));
+            check(prompt.apply(JSON.createObjectNode().put("auth_choice_1", "Checked")
+                .put("auth_input_1", "private-code").put("auth_action", "1: Continue")));
+            checkbox.setText("A different decision");
+        });
+        SwingUtilities.invokeAndWait(() -> {
+            check(!checkbox.isSelected() && checkboxChanges == 0 && clicked == 0);
+            checkbox.setText("Remember this choice");
+            check(new AuthPrompt(checkboxDialog).apply(JSON.createObjectNode().put("auth_choice_1", "Checked")
+                .put("auth_input_1", "private-code").put("auth_action", "1: Continue")));
+        });
+        SwingUtilities.invokeAndWait(() -> {
+            check(checkbox.isSelected() && checkboxChanges == 1 && clicked == 0);
+            check(checkboxCode.getPassword().length == 0);
+            AuthPrompt prompt = new AuthPrompt(checkboxDialog);
+            check(prompt.request.path("fields").get(1).path("selected_index").asInt() == 1);
+            checkbox.setSelected(false);
+            check(!prompt.current(new ApiConfiguration(14002), null));
+            checkbox.setSelected(true);
+            check(prompt.apply(JSON.createObjectNode().put("auth_choice_1", "Checked").put("auth_action", "1: Continue")));
+            checkbox.setSelected(false); // A late state change must also cancel the queued button click.
+        });
+        SwingUtilities.invokeAndWait(() -> {
+            check(clicked == 0);
+            check(new AuthPrompt(checkboxDialog).apply(JSON.createObjectNode()
+                .put("auth_choice_1", "Unchecked").put("auth_action", "1: Continue")));
+        });
+        SwingUtilities.invokeAndWait(() -> {
+            check(clicked == 1 && !checkbox.isSelected() && checkboxChanges == 1);
+            checkbox.setSelected(true); checkbox.setEnabled(false);
+            AuthPrompt disabled = new AuthPrompt(checkboxDialog);
+            var field = disabled.request.path("fields").get(1);
+            check(field.path("label").asText().equals("Remember this choice (currently checked; disabled)"));
+            check(field.path("choices").size() == 1 && field.path("choices").get(0).asText().equals("Checked"));
+            check(!disabled.apply(JSON.createObjectNode().put("auth_choice_1", "Unchecked").put("auth_action", "1: Continue")));
+            checkbox.setEnabled(true);
+            check(!disabled.current(new ApiConfiguration(14002), null));
+            checkbox.setEnabled(false);
+            check(disabled.apply(JSON.createObjectNode().put("auth_choice_1", "Checked").put("auth_action", "1: Continue")));
+        });
+        SwingUtilities.invokeAndWait(() -> {
+            check(clicked == 2 && checkbox.isSelected() && checkboxChanges == 1);
+            checkboxDialog.dispose();
+        });
     }
 }

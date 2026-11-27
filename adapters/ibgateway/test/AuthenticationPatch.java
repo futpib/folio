@@ -66,6 +66,25 @@ public final class AuthenticationPatch {
                 if (!"246810".equals(answer.a())) throw new IllegalStateException("unexpected authenticator response");
                 mark("mobile-code-submitted");
             }
+            if (Files.deleteIfExists(directory.resolve("show-checkbox"))) {
+                // Inject the previously unsupported control after the real TOTP dialog.
+                authDialog = new JDialog(login, "Follow-up choice", Dialog.ModalityType.APPLICATION_MODAL);
+                JDialog dialog = authDialog;
+                JPanel panel = new JPanel(); dialog.add(panel);
+                JCheckBox option = new JCheckBox("Remember this choice"); panel.add(option);
+                JButton next = new JButton("Continue"); next.setEnabled(false); panel.add(next);
+                option.addActionListener(event -> {
+                    next.setEnabled(option.isSelected());
+                    try { mark("checkbox-changed"); } catch (Exception failure) { failed(failure); }
+                });
+                next.addActionListener(event -> {
+                    try {
+                        if (!option.isSelected()) throw new IllegalStateException("unreviewed checkbox");
+                        mark("checkbox-confirmed"); dialog.dispose();
+                    } catch (Exception failure) { failed(failure); }
+                });
+                dialog.pack(); SwingUtilities.invokeLater(() -> dialog.setVisible(true));
+            }
             if (Files.deleteIfExists(directory.resolve("show-conflict"))) {
                 var pane = new JOptionPane("Another session is active. Continue and sign out that session?",
                     JOptionPane.QUESTION_MESSAGE, JOptionPane.YES_NO_OPTION);

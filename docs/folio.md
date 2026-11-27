@@ -205,7 +205,8 @@ choose whether to sign out an existing session. Review them in Zond Android or
 Mobile; a pending form is withdrawn if that approval makes its dialog disappear.
 The standard "Enter Mobile Authenticator app code" prompt asks only for the code;
 submitting the form presses Gateway's `OK` button. Rejecting the form cancels sign-in.
-Changing an authentication dropdown opens a fresh form for the resulting controls.
+Checkboxes show their current state for review. Changing a checkbox or dropdown
+opens a fresh form before any button is pressed.
 The known English "Unrecognized Username or Password" error is acknowledged
 automatically when its sole button is `OK`. Folio then requests both credentials
 again, without reusing rejected values from `.env.local` during that Gateway
@@ -217,7 +218,7 @@ requires Zond. After upgrading from a credentials-only registration, run
 `folio setup ibkr --yes` once to register the additional dialog field IDs, then
 restart `folio.service`. `credential_adapter = false` supports only flows needing
 no interactive input beyond IBKR Mobile approval. Text fields, buttons, radio
-choices, dropdowns and text links are supported; image/QR challenges, native
+choices, checkboxes, dropdowns and text links are supported; image/QR challenges, native
 passkey dialogs and other custom controls still require direct Gateway access.
 Unsupported controls report `unsupported_auth_prompt` instead of being acted on.
 
@@ -244,7 +245,7 @@ The API configuration stages distinguish opening, locating controls, saving and
 verifying settings, followed by `waiting_api_handshake` and `ready`.
 `gateway_adapter_status` reports readiness changes; `gateway_startup_timeout`
 and the read's error include the last observed stage and UI state.
-`unsupported_auth_prompt` also reports a fixed `prompt_issue`, such as `checkbox`
+`unsupported_auth_prompt` also reports a fixed `prompt_issue`, such as `list`
 or `multiple_dialogs`, identifying why the adapter could not handle the prompt.
 
 Diagnostics contain fixed stage names, not usernames, passwords, window titles,

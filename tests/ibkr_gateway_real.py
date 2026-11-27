@@ -226,6 +226,29 @@ reconnect_delay_seconds = 0.2
             answer(form, {"auth_input_1": "246810"})
             wait(lambda: (base / "mobile-code-submitted").exists(), base)
             wait(lambda: not pending(), base)
+            (base / "show-checkbox").touch()
+            form = wait(pending, base)[0]
+            assert [field["id"] for field in form["fields"]] == ["auth_choice_1", "auth_action"]
+            choice = form["fields"][0]
+            assert choice["label"] == "Remember this choice (currently unchecked)"
+            assert choice["choices"] == ["Unchecked", "Checked"]
+            assert choice["selected_index"] == 0
+            assert not (base / "checkbox-changed").exists()
+            answer(form, {"auth_choice_1": "Checked", "auth_action": action(form, "Continue")})
+            wait(lambda: (base / "checkbox-changed").exists(), base)
+            previous = form["challenge_id"]
+            form = wait(
+                lambda: next(
+                    (form for form in pending() if form["challenge_id"] != previous), None
+                ),
+                base,
+            )
+            assert form["fields"][0]["selected_index"] == 1
+            assert form["fields"][0]["label"] == "Remember this choice (currently checked)"
+            assert not (base / "checkbox-confirmed").exists(), "button requires a fresh review"
+            answer(form, {"auth_choice_1": "Checked", "auth_action": action(form, "Continue")})
+            wait(lambda: (base / "checkbox-confirmed").exists(), base)
+            wait(lambda: not pending(), base)
         else:
             (base / "show-modal").touch()
             wait(lambda: any(row["ui"] == "modal_dialog" for row in stages()), base)
@@ -265,11 +288,13 @@ reconnect_delay_seconds = 0.2
         assert "test-gateway-password" not in logs and "test-user" not in logs
         assert "654321" not in logs and "sign out" not in logs
         assert "246810" not in logs
+        assert "Remember this choice" not in logs
         if interactive:
             audit = json.dumps(request({"method": "actions", "limit": 100}))
             assert "654321" not in audit and "test-gateway-password" not in audit
             assert "246810" not in audit
             assert "sign out" not in audit
+            assert "Remember this choice" not in audit
         assert client.portal.call(gateway._connected_client) is connected
         assert len(launches) == 1
         group = launches[0].process.pid

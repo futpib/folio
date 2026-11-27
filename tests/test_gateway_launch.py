@@ -83,6 +83,7 @@ def test_startup_builds_missing_and_changed_sources_without_stale_classes(checko
     assert f"-javaagent:{jar}=paper:14002" in launches[-1]
     assert f"-Dfolio.credentials.file={adapter.parents[1] / '.env.local'}" in launches[-1]
     assert f"-Dfolio.credentials.python={sys.executable}" in launches[-1]
+    assert f"-Dfolio.gateway.settings={adapter.parent / 'settings'}" in launches[-1]
     assert not list(jar.parent.glob(".agent-*"))
 
 
@@ -130,7 +131,8 @@ def test_explicit_agent_jar_skips_build_and_build_output_stays_off_protocol(chec
     not shutil.which("xvfb-run") or not Path("/usr/share/ib-tws/jars").exists(),
     reason="requires Xvfb and Gateway libraries",
 )
-def test_authentication_prompt_snapshots_on_swing(tmp_path):
+@pytest.mark.parametrize("suite", ["AuthPromptTest", "SettingsRecoveryTest"])
+def test_authentication_prompt_snapshots_on_swing(tmp_path, suite):
     subprocess.run([str(ADAPTER / "build.sh")], check=True, timeout=30)
     classpath = f"{ADAPTER}/build/zond-ibgateway.jar:/usr/share/ib-tws/jars/*"
     subprocess.run(
@@ -142,7 +144,7 @@ def test_authentication_prompt_snapshots_on_swing(tmp_path):
             classpath,
             "-d",
             str(tmp_path),
-            str(ADAPTER / "test/AuthPromptTest.java"),
+            str(ADAPTER / f"test/{suite}.java"),
         ],
         check=True,
         timeout=30,
@@ -154,7 +156,8 @@ def test_authentication_prompt_snapshots_on_swing(tmp_path):
             "java",
             "-cp",
             f"{tmp_path}:{classpath}",
-            "zond.ibgateway.AuthPromptTest",
+            f"zond.ibgateway.{suite}",
+            str(tmp_path / "managed settings"),
         ],
         check=True,
         timeout=30,

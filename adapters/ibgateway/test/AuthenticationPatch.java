@@ -85,6 +85,28 @@ public final class AuthenticationPatch {
                 });
                 dialog.pack(); SwingUtilities.invokeLater(() -> dialog.setVisible(true));
             }
+            if (Files.deleteIfExists(directory.resolve("show-recovery"))) {
+                Path profile = Files.createDirectories(directory.resolve("settings/account"));
+                Files.writeString(profile.resolve("ibg.Fri.xml"), "test backup");
+                authDialog = new JDialog(login, "IBKR Gateway", Dialog.ModalityType.APPLICATION_MODAL);
+                JDialog dialog = authDialog;
+                JPanel panel = new JPanel(); dialog.add(panel);
+                panel.add(new JLabel("<html>We are having trouble loading your settings, they may be corrupted.<br>"
+                    + "File does not exist " + profile.resolve("ibg.xml") + "<br>"
+                    + "Would you like to try recovering them from the backup settings below?</html>"));
+                JComboBox<String> backups = new JComboBox<>(new String[]{"ibg.Fri.xml", "Reset Default Settings"});
+                panel.add(backups);
+                JCheckBox suppress = new JCheckBox("Don't display this message again."); panel.add(suppress);
+                JButton yes = new JButton("Yes"); panel.add(yes); panel.add(new JButton("No"));
+                yes.addActionListener(event -> {
+                    try {
+                        if (backups.getSelectedIndex() != 0 || suppress.isSelected())
+                            throw new IllegalStateException("unexpected recovery choice");
+                        mark("settings-recovered"); dialog.dispose();
+                    } catch (Exception failure) { failed(failure); }
+                });
+                dialog.pack(); SwingUtilities.invokeLater(() -> dialog.setVisible(true));
+            }
             if (Files.deleteIfExists(directory.resolve("show-conflict"))) {
                 var pane = new JOptionPane("Another session is active. Continue and sign out that session?",
                     JOptionPane.QUESTION_MESSAGE, JOptionPane.YES_NO_OPTION);

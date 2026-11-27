@@ -249,6 +249,26 @@ reconnect_delay_seconds = 0.2
             answer(form, {"auth_choice_1": "Checked", "auth_action": action(form, "Continue")})
             wait(lambda: (base / "checkbox-confirmed").exists(), base)
             wait(lambda: not pending(), base)
+            (base / "show-recovery").touch()
+            wait(lambda: (base / "settings-recovered").exists(), base)
+            assert not pending(), "known backup recovery must not require a form"
+            assert any(row["stage"] == "recovering_settings" for row in stages())
+            # A recurring recovery failure must go to review instead of looping silently.
+            (base / "settings-recovered").unlink()
+            (base / "show-recovery").touch()
+            form = wait(pending, base)[0]
+            assert "recovering them from the backup" in form["prompt"]
+            assert not (base / "settings-recovered").exists()
+            answer(
+                form,
+                {
+                    "auth_choice_1": "1: ibg.Fri.xml",
+                    "auth_choice_2": "Unchecked",
+                    "auth_action": action(form, "Yes"),
+                },
+            )
+            wait(lambda: (base / "settings-recovered").exists(), base)
+            wait(lambda: not pending(), base)
         else:
             (base / "show-modal").touch()
             wait(lambda: any(row["ui"] == "modal_dialog" for row in stages()), base)

@@ -80,6 +80,7 @@ def run_gateway(args, parser):
         "-Xmx768m",
         "-Duser.language=en",
         "-Duser.country=US",
+        f"-Dfolio.gateway.settings={args.settings_dir.resolve()}",
         f"-Dfolio.credentials.python={sys.executable}",
         f"-Dfolio.credentials.reader={ADAPTER.parents[1] / 'src/folio/credentials.py'}",
         f"-Dfolio.credentials.file={args.env_file.expanduser().resolve()}",

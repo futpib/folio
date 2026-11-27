@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.awt.*;
 import java.io.*;
+import java.nio.file.*;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -24,6 +25,7 @@ final class AuthPrompt {
     private final List<Action> actions = new ArrayList<>();
     private final List<Component> identity;
     private final Action codeSubmit;
+    private final String message;
     private String issue = "none";
 
     private record Action(Component control, String label, String href) {
@@ -131,6 +133,9 @@ final class AuthPrompt {
                 }
             }
         }
+        // Gateway's look and feel can repeat its branding inside the dialog chrome.
+        message = plain(String.join(" ", text.stream().filter(value ->
+            !value.equalsIgnoreCase("IBKR Gateway") && !value.equalsIgnoreCase("IB Gateway")).toList()));
         codeSubmit = mobileCodeSubmission(text);
         String prompt = (codeSubmit != null
             ? "Enter the code from your mobile authenticator. Submitting this form sends the code to IBKR. "
@@ -156,7 +161,7 @@ final class AuthPrompt {
         for (int i = 0; i < selections.size(); i++) {
             JComboBox<?> box = selections.get(i);
             var field = fields.addObject().put("id", "auth_choice_" + (i + 1))
-                .put("label", label(box, identity, "Authentication method " + (i + 1)))
+                .put("label", label(box, identity, "Gateway option " + (i + 1)))
                 .put("kind", "choice").put("selected_index", box.getSelectedIndex());
             var choices = field.putArray("choices");
             if (box.getItemCount() == 0 || box.getItemCount() > 32) issue = "choice_limit";
@@ -222,6 +227,52 @@ final class AuthPrompt {
     }
 
     boolean credentialsRejected() { return credentialErrorAcknowledgment() != null; }
+
+    private Action settingsRecovery(Path settingsDirectory) {
+        if (settingsDirectory == null || !supported() || !inputs.isEmpty()
+            || selections.size() != 1 || checkboxes.size() != 1 || actions.size() != 2
+            || !(window instanceof JDialog dialog)
+            || !java.util.Set.of("IB Gateway", "IBKR Gateway").contains(plain(dialog.getTitle()))
+            || !plain(checkboxes.get(0).getText()).equals("Don't display this message again.")) return null;
+        if (identity.stream().anyMatch(c -> c instanceof AbstractButton
+            && !(c instanceof JButton) && !(c instanceof JCheckBox))) return null;
+        Action yes = null;
+        boolean no = false;
+        for (Action action : actions) {
+            if (!(action.control() instanceof JButton) || action.href() != null) return null;
+            if (action.label().equals("Yes") && yes == null) yes = action;
+            else if (action.label().equals("No") && !no) no = true;
+            else return null;
+        }
+        if (!no || yes == null || !yes.control().isEnabled()) return null;
+        String prefix = "We are having trouble loading your settings, they may be corrupted. File does not exist ";
+        String suffix = " Would you like to try recovering them from the backup settings below?";
+        if (!message.startsWith(prefix) || !message.endsWith(suffix)) return null;
+        JComboBox<?> backups = selections.get(0);
+        if (!backups.isEnabled() || backups.getSelectedItem() == null) return null;
+        String name = String.valueOf(backups.getSelectedItem());
+        // Never select another item, reset defaults, or suppress later warnings.
+        if (!name.matches("ibg\\.[A-Za-z0-9_-]+\\.xml")) return null;
+        try {
+            Path missing = Path.of(message.substring(prefix.length(), message.length() - suffix.length()));
+            if (!missing.isAbsolute() || !missing.equals(missing.normalize())
+                || !missing.getFileName().toString().equals("ibg.xml")
+                || Files.exists(missing, LinkOption.NOFOLLOW_LINKS)) return null;
+            Path parent = missing.getParent().toRealPath();
+            if (!parent.startsWith(settingsDirectory.toRealPath())
+                || !Files.isRegularFile(parent.resolve(name), LinkOption.NOFOLLOW_LINKS)) return null;
+        } catch (IOException | InvalidPathException ignored) { return null; }
+        return yes;
+    }
+
+    boolean recoverSettings(ApiConfiguration configuration, Window login, Path settingsDirectory) {
+        Action action = settingsRecovery(settingsDirectory);
+        if (action == null || !current(configuration, login)) return false;
+        SwingUtilities.invokeLater(() -> {
+            if (current(configuration, login) && settingsRecovery(settingsDirectory) != null) action.click();
+        });
+        return true;
+    }
 
     boolean dismissCredentialError(ApiConfiguration configuration, Window login) {
         Action action = credentialErrorAcknowledgment();

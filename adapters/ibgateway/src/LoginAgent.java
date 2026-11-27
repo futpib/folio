@@ -9,6 +9,7 @@ import java.awt.Window;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
 import javax.swing.*;
@@ -28,6 +29,8 @@ public final class LoginAgent {
     private static volatile AuthPrompt authPrompt;
     private static volatile AuthPrompt suppressedPrompt;
     private static boolean rejectedCredentials;
+    private static boolean recoveryAttempted;
+    private static Path settingsDirectory;
     private static volatile String status = "starting";
     private static boolean diagnostics;
     private static volatile boolean watchingStartup;
@@ -44,6 +47,8 @@ public final class LoginAgent {
         mode = parts[0]; apiPort = Integer.parseInt(parts[1]);
         if (apiPort < 1 || apiPort > 65535) throw new IllegalArgumentException("invalid API port");
         apiConfiguration = new ApiConfiguration(apiPort);
+        String settings = System.getProperty("folio.gateway.settings");
+        settingsDirectory = settings == null ? null : Path.of(settings);
         InputStream incoming = System.in;
         protocol = System.out;
         System.setIn(InputStream.nullInputStream());
@@ -342,7 +347,15 @@ public final class LoginAgent {
                 }
             }
             else if (prompt.actionable() && !prompt.same(handled)) {
-                if (login != null && prompt.credentialsRejected()) {
+                boolean[] recovering = {false};
+                if (!recoveryAttempted) SwingUtilities.invokeAndWait(() -> {
+                    recovering[0] = prompt.recoverSettings(apiConfiguration,
+                        login == null ? null : login.window(), settingsDirectory);
+                });
+                if (recovering[0]) {
+                    recoveryAttempted = true;
+                    diagnose("recovering_settings");
+                } else if (login != null && prompt.credentialsRejected()) {
                     boolean[] dismissed = {false};
                     SwingUtilities.invokeAndWait(() -> {
                         Login current = login;
@@ -353,7 +366,8 @@ public final class LoginAgent {
                     retryCredentials = true;
                     diagnose("credentials_rejected");
                 } else if (!answerPrompt(prompt)) return false;
-                handled = prompt;
+                // If recovery leaves the dialog open, offer it for review instead of retrying.
+                handled = recovering[0] ? null : prompt;
             }
             if (authPrompt == null && login == null && apiReady()) {
                 watchingStartup = false; diagnose("ready"); setStatus("ready"); return true;
@@ -364,6 +378,10 @@ public final class LoginAgent {
     }
 
     private static boolean answerPrompt(AuthPrompt target) throws Exception {
+        boolean[] current = {false};
+        SwingUtilities.invokeAndWait(() -> current[0] = target.current(apiConfiguration,
+            login == null ? null : login.window()));
+        if (!current[0]) return true;
         diagnose("waiting_auth_input");
         send(target.request);
         String id = receive("opened").path("challenge_id").asText();

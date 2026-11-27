@@ -39,6 +39,7 @@ STAGES = {
     "waiting_login_completion",
     "waiting_gateway_window",
     "opening_api_settings",
+    "recovering_settings",
     "locating_api_controls",
     "api_controls_unavailable",
     "saving_api_settings",

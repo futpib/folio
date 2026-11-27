@@ -57,6 +57,15 @@ public final class AuthenticationPatch {
             }
             if (authDialog instanceof twslaunch.jauthentication.bf code && "654321".equals(code.b().a()))
                 mark("code-submitted");
+            if (Files.deleteIfExists(directory.resolve("show-mobile-code"))) {
+                var type = twslaunch.jauthentication.SecurityCodeDialogType.MOBILE_AUTH_APP;
+                var options = new twslaunch.jauthentication.h().a(type)
+                    .a(twslaunch.trader.common.tag.c.a("Second_Factor_Auth"));
+                // Exercise the same simple code dialog and result callback used by Gateway.
+                var answer = twslaunch.jauthentication.aR.a((Component)login, type.promptText(), type.helpUrl(), options);
+                if (!"246810".equals(answer.a())) throw new IllegalStateException("unexpected authenticator response");
+                mark("mobile-code-submitted");
+            }
             if (Files.deleteIfExists(directory.resolve("show-conflict"))) {
                 var pane = new JOptionPane("Another session is active. Continue and sign out that session?",
                     JOptionPane.QUESTION_MESSAGE, JOptionPane.YES_NO_OPTION);

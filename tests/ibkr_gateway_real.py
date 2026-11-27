@@ -215,6 +215,15 @@ reconnect_delay_seconds = 0.2
             answer(form, {"auth_input_1": "654321", "auth_action": action(form, ">")})
             wait(lambda: (base / "code-submitted").exists(), base)
             wait(lambda: not pending(), base)
+            (base / "show-mobile-code").touch()
+            form = wait(pending, base)[0]
+            assert [field["id"] for field in form["fields"]] == ["auth_input_1"]
+            assert form["fields"][0]["required"]
+            assert form["fields"][0]["label"] == "Mobile authenticator code"
+            assert not (base / "mobile-code-submitted").exists()
+            answer(form, {"auth_input_1": "246810"})
+            wait(lambda: (base / "mobile-code-submitted").exists(), base)
+            wait(lambda: not pending(), base)
         else:
             (base / "show-modal").touch()
             wait(lambda: any(row["ui"] == "modal_dialog" for row in stages()), base)
@@ -253,9 +262,11 @@ reconnect_delay_seconds = 0.2
         logs = json.dumps(client.get("/v1/connections/ibkr/logs").json()["items"])
         assert "test-gateway-password" not in logs and "test-user" not in logs
         assert "654321" not in logs and "sign out" not in logs
+        assert "246810" not in logs
         if interactive:
             audit = json.dumps(request({"method": "actions", "limit": 100}))
             assert "654321" not in audit and "test-gateway-password" not in audit
+            assert "246810" not in audit
             assert "sign out" not in audit
         assert client.portal.call(gateway._connected_client) is connected
         assert len(launches) == 1

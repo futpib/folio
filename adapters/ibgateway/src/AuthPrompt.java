@@ -22,6 +22,7 @@ final class AuthPrompt {
     private final List<JComboBox<?>> selections = new ArrayList<>();
     private final List<Action> actions = new ArrayList<>();
     private final List<Component> identity;
+    private final Action codeSubmit;
     private boolean supported = true;
 
     private record Action(Component control, String label, String href) {
@@ -126,9 +127,13 @@ final class AuthPrompt {
                 }
             }
         }
-        String prompt = "IB Gateway is asking for input. Choose the action to perform in Gateway. "
+        codeSubmit = mobileCodeSubmission(text);
+        String prompt = (codeSubmit != null
+            ? "Enter the code from your mobile authenticator. Submitting this form sends the code to IBKR. "
+                + "Reject the form to cancel sign-in.\n\n"
+            : "IB Gateway is asking for input. Choose the action to perform in Gateway. "
             + "If it is waiting for IBKR Mobile, approve in that app; this form will close when Gateway continues. "
-            + "Leave response fields empty when choosing Cancel or changing authentication method.\n\n"
+            + "Leave response fields empty when choosing Cancel or changing authentication method.\n\n")
             + String.join("\n", text);
         request = JSON.createObjectNode().put("method", "challenge").put("prompt", prompt);
         request.putObject("context").put("step", "gateway_dialog");
@@ -136,10 +141,11 @@ final class AuthPrompt {
         if (inputs.size() > 4 || selections.size() > 4 || actions.size() > 32
             || prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 4096) supported = false;
         for (int i = 0; i < inputs.size(); i++) {
-            String name = label(inputs.get(i), identity, "Authentication response " + (i + 1));
+            String name = codeSubmit != null ? "Mobile authenticator code"
+                : label(inputs.get(i), identity, "Authentication response " + (i + 1));
             if (name.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 200) supported = false;
             fields.addObject().put("id", "auth_input_" + (i + 1)).put("label", name)
-                .put("kind", "secret").put("required", false);
+                .put("kind", "secret").put("required", codeSubmit != null);
         }
         for (int i = 0; i < selections.size(); i++) {
             JComboBox<?> box = selections.get(i);
@@ -150,7 +156,7 @@ final class AuthPrompt {
             if (box.getItemCount() == 0 || box.getItemCount() > 32) supported = false;
             for (int j = 0; j < box.getItemCount(); j++) choices.add((j + 1) + ": " + plain(String.valueOf(box.getItemAt(j))));
         }
-        if (!actions.isEmpty()) {
+        if (!actions.isEmpty() && codeSubmit == null) {
             var choices = fields.addObject().put("id", "auth_action").put("label", "Gateway action")
                 .put("kind", "choice").putArray("choices");
             for (int i = 0; i < actions.size(); i++) choices.add((i + 1) + ": " + actions.get(i).label());
@@ -166,6 +172,23 @@ final class AuthPrompt {
 
     boolean supported() { return supported; }
     boolean actionable() { return supported && !actions.isEmpty(); }
+
+    private Action mobileCodeSubmission(java.util.Set<String> text) {
+        if (!supported || inputs.size() != 1 || !selections.isEmpty() || actions.size() != 2
+            || !(window instanceof JDialog dialog)
+            || !plain(dialog.getTitle()).equals("Second Factor Authentication")
+            || !text.contains("Enter Mobile Authenticator app code")) return null;
+        if (identity.stream().anyMatch(c -> c instanceof AbstractButton && !(c instanceof JButton))) return null;
+        Action submit = null;
+        boolean cancel = false;
+        for (Action action : actions) {
+            if (!(action.control() instanceof JButton) || action.href() != null) return null;
+            if (action.label().equals("OK") && submit == null) submit = action;
+            else if (action.label().equals("Cancel") && !cancel) cancel = true;
+            else return null;
+        }
+        return cancel ? submit : null;
+    }
 
     private Action credentialErrorAcknowledgment() {
         if (!supported || !inputs.isEmpty() || !selections.isEmpty()
@@ -225,8 +248,11 @@ final class AuthPrompt {
             }
         }
         if (!same(new AuthPrompt(window))) return false;
-        String selected = values.path("auth_action").asText();
-        Action action = actions.get(Integer.parseInt(selected.substring(0, selected.indexOf(':'))) - 1);
+        Action action = codeSubmit;
+        if (action == null) {
+            String selected = values.path("auth_action").asText();
+            action = actions.get(Integer.parseInt(selected.substring(0, selected.indexOf(':'))) - 1);
+        }
         for (int i = 0; i < inputs.size(); i++) {
             String value = values.path("auth_input_" + (i + 1)).asText();
             if (!value.isEmpty()) {
@@ -236,8 +262,9 @@ final class AuthPrompt {
         }
         if (!action.control().isShowing() || !action.control().isEnabled()) return false;
         // Modal callbacks may never return until a subsequent prompt is answered.
+        Action selectedAction = action;
         SwingUtilities.invokeLater(() -> {
-            if (window.isShowing() && same(new AuthPrompt(window)) && action.control().isEnabled()) action.click();
+            if (window.isShowing() && same(new AuthPrompt(window)) && selectedAction.control().isEnabled()) selectedAction.click();
         });
         return true;
     }

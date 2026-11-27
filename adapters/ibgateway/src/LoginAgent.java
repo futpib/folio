@@ -383,15 +383,20 @@ public final class LoginAgent {
             watchingStartup = false; diagnose("auth_input_declined"); setStatus("failed"); return false;
         }
         boolean[] applied = {false};
+        boolean[] stillCurrent = {false};
         try {
             diagnose("submitting_auth_input");
             SwingUtilities.invokeAndWait(() -> {
-                if (target.current(apiConfiguration, login == null ? null : login.window()))
+                stillCurrent[0] = target.current(apiConfiguration, login == null ? null : login.window());
+                if (stillCurrent[0]) {
                     applied[0] = target.apply((ObjectNode)supplied);
+                    stillCurrent[0] = target.current(apiConfiguration, login == null ? null : login.window());
+                }
             });
         } finally { ((ObjectNode)supplied).removeAll(); }
         result(id, applied[0] ? "succeeded" : "cancelled");
-        if (!applied[0] && target.same(authPrompt)) {
+        // The periodic scan can still hold the old snapshot after controls change on the EDT.
+        if (!applied[0] && stillCurrent[0]) {
             watchingStartup = false; diagnose("auth_input_not_submitted"); setStatus("failed"); return false;
         }
         diagnose(applied[0] ? "auth_input_submitted" : "auth_prompt_changed");

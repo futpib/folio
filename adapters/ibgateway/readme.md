@@ -127,7 +127,10 @@ the user's explicit Zond choice. The known English "Unrecognized Username or
 Password" dialog is acknowledged automatically when its sole button is `OK`.
 Folio then asks for both credentials again through Zond, without reusing rejected
 local values. Recovery links and other dialogs require explicit input. The adapter
-does not enable trading. It reports an unavailable/failed state when it cannot
+also recognizes the standard "Second Factor Authentication" mobile authenticator
+code dialog with one code field and `OK`/`Cancel` buttons. Its Zond form asks only
+for the code and submits it with `OK`; rejecting the form cancels sign-in.
+It does not enable trading. It reports an unavailable/failed state when it cannot
 finish; this is not a guarantee of coverage for every IBKR authentication method.
 
 Keep `ibkr-tws-http` running as a separate service. It receives no credentials;
@@ -165,8 +168,9 @@ before admitting managed Gateway requests.
 
 With `FOLIO_TEST_ZONDD` set, the interactive installed-Gateway case also tests
 consecutive Zond forms, repeated credential rejection and correction, explicit
-session takeover, withdrawal, and Gateway's original error acknowledgment and
-SMS-code controls. Authentication remains offline.
+session takeover, withdrawal, and Gateway's original error acknowledgment,
+SMS-code controls, and single-step mobile authenticator submission. Authentication
+remains offline.
 This case needs passwordless `sudo` to create a network-only namespace while
 preserving host UIDs for the credential-path checks; it drops privileges before
 starting the test, Folio, Zond or Gateway. Other Gateway cases use unprivileged

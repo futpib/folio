@@ -10,6 +10,8 @@ public final class AuthPromptTest {
     private static JDialog choicesDialog;
     private static JComboBox<String> methods;
     private static JDialog rejectionDialog;
+    private static JDialog mobileDialog;
+    private static JPasswordField mobileCode;
     private static int clicked;
     private static void check(boolean condition) { if (!condition) throw new AssertionError(); }
 
@@ -96,6 +98,42 @@ public final class AuthPromptTest {
             check(new AuthPrompt(rejectionDialog).dismissCredentialError(new ApiConfiguration(14002), null));
         });
         SwingUtilities.invokeAndWait(() -> check(clicked == 3 && !rejectionDialog.isShowing()));
-        System.out.println("PASS: private inputs, changed prompts/controls, choices, bounded error acknowledgment");
+        SwingUtilities.invokeAndWait(() -> {
+            clicked = 0;
+            mobileDialog = new JDialog((Frame)null, "Second Factor Authentication");
+            JPanel panel = new JPanel(); mobileDialog.add(panel);
+            panel.add(new JLabel("Enter Mobile Authenticator app code"));
+            mobileCode = new JPasswordField(16); panel.add(mobileCode);
+            JButton ok = new JButton("OK"), cancel = new JButton("Cancel");
+            ok.addActionListener(event -> {
+                check(new String(mobileCode.getPassword()).equals("246810"));
+                clicked = 5; mobileDialog.dispose();
+            });
+            cancel.addActionListener(event -> clicked = 6);
+            panel.add(ok); panel.add(cancel); mobileDialog.pack(); mobileDialog.setVisible(true);
+            AuthPrompt prompt = new AuthPrompt(mobileDialog);
+            check(prompt.request.path("fields").size() == 1);
+            check(prompt.request.path("fields").get(0).path("required").asBoolean());
+            check(!prompt.apply(JSON.createObjectNode()));
+            check(!prompt.apply(JSON.createObjectNode().put("auth_input_1", "")));
+            JButton method = new JButton("Use another method"); panel.add(method); mobileDialog.pack();
+            check(new AuthPrompt(mobileDialog).request.path("fields").size() == 2);
+            check(!prompt.apply(JSON.createObjectNode().put("auth_input_1", "246810")));
+            check(mobileCode.getPassword().length == 0);
+            panel.remove(method); mobileDialog.pack();
+            mobileDialog.setTitle("A different decision");
+            check(new AuthPrompt(mobileDialog).request.path("fields").size() == 2);
+            mobileDialog.setTitle("Second Factor Authentication");
+            check(new AuthPrompt(mobileDialog).apply(JSON.createObjectNode().put("auth_input_1", "246810")));
+            check(!new AuthPrompt(mobileDialog).request.toString().contains("246810"));
+            mobileDialog.setTitle("Changed before submission");
+        });
+        SwingUtilities.invokeAndWait(() -> {
+            check(clicked == 0 && mobileDialog.isShowing());
+            mobileDialog.setTitle("Second Factor Authentication");
+            check(new AuthPrompt(mobileDialog).apply(JSON.createObjectNode().put("auth_input_1", "246810")));
+        });
+        SwingUtilities.invokeAndWait(() -> check(clicked == 5 && !mobileDialog.isShowing()));
+        System.out.println("PASS: private inputs, stale controls, choices, acknowledgments, single-step authenticator");
     }
 }

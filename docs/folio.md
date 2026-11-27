@@ -192,6 +192,8 @@ forms: enter a security code, select an authentication method, or explicitly
 choose whether to sign out an existing session. Review them in Zond Android or
 `zondctl review` on the Folio machine. IBKR Mobile approval still happens in IBKR
 Mobile; a pending form is withdrawn if that approval makes its dialog disappear.
+The standard "Enter Mobile Authenticator app code" prompt asks only for the code;
+submitting the form presses Gateway's `OK` button. Rejecting the form cancels sign-in.
 Changing an authentication dropdown opens a fresh form for the resulting controls.
 The known English "Unrecognized Username or Password" error is acknowledged
 automatically when its sole button is `OK`. Folio then requests both credentials

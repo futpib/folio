@@ -8,6 +8,7 @@ import importlib.util
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -341,6 +342,26 @@ def installer():
     return module
 
 
+def zond_available(config):
+    if not shutil.which("zondd") or not shutil.which("zondctl"):
+        return False
+    try:
+        status = subprocess.run(
+            ["zondctl", "status"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+        if status.returncode == 0:
+            return True
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    # Setup can also start an existing configured installation whose daemon is stopped.
+    return config.exists()
+
+
 def recipient_config(source, config, connections, settings=None):
     from .binance import credential_origins
     from .broker import provision_identity, read_identity, recipient_name
@@ -552,7 +573,7 @@ def run(args):
                 Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
                 / "zondd/config.toml"
             )
-            if zond_path.exists() and shutil.which("zondd") and shutil.which("zondctl"):
+            if zond_available(zond_path):
                 command.append("--zond")
             elif any(c.credential_adapter for c in settings.connections):
                 print(

@@ -35,6 +35,31 @@ def cli(path, *args, success=True):
     return result
 
 
+@pytest.mark.parametrize(
+    ("configured", "status", "available"),
+    [(False, 0, True), (False, 1, False), (True, 1, True), (False, "timeout", False)],
+)
+def test_zond_detection_probes_daemon_without_requiring_a_policy(
+    tmp_path, monkeypatch, configured, status, available
+):
+    config = tmp_path / "zond.toml"
+    if configured:
+        config.write_text("[approvals]\nenabled=true\n")
+    monkeypatch.setattr(configure.shutil, "which", lambda name: "/usr/bin/" + name)
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        assert kwargs["timeout"] == 5 and kwargs["stdin"] == subprocess.DEVNULL
+        if status == "timeout":
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return subprocess.CompletedProcess(command, status)
+
+    monkeypatch.setattr(configure.subprocess, "run", run)
+    assert configure.zond_available(config) is available
+    assert calls == [["zondctl", "status"]]
+
+
 @pytest.mark.parametrize("provider", ["binance", "bog", "wolt", "ibkr"])
 def test_setup_without_daemon_for_every_provider_and_preserves_other_settings(
     tmp_path, monkeypatch, provider

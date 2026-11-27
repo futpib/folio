@@ -60,10 +60,13 @@ validates the result and installs/starts the user service. IBKR connections reus
 an existing Gateway/TWS API configuration and its exposure policy. Folio can also
 [launch a headless IB Gateway on demand](#on-demand-ib-gateway); a separate Gateway
 service is optional.
-Browser connections need Chromium. If Zond is installed and configured, setup
-registers credential recipients and preserves its existing SSH policy and
-other recipients. Existing legacy Gateway adapters must first be stopped and
-removed or migrated to an independent supervisor; setup preserves custom bindings.
+Browser connections need Chromium. Setup detects a running Zond with `zondctl status`,
+including when it uses built-in defaults without a saved policy file. It registers
+credential recipients, creating the configuration file when needed while preserving
+Zond's default permissions, existing SSH policy and other recipients. Setup can also
+start an existing configured Zond installation. Existing legacy Gateway adapters
+must first be stopped and removed or migrated to an independent supervisor; setup
+preserves custom bindings.
 Without Zond, setup
 still starts Folio; missing credentials then produce an actionable login error.
 

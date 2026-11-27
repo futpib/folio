@@ -151,9 +151,7 @@ def main(argv=None, *, source=None, expected_original=..., recipient_builder=Non
         parser.error(
             "existing config is preserved; edit server.port before requesting another port"
         )
-    previous_zond = zond.read_text() if zond.exists() else ""
-    if args.zond and not previous_zond:
-        parser.error("configure zond first; its existing configuration is required")
+    previous_zond = zond.read_text() if zond.exists() else None
     sys.path.insert(0, str(ROOT / "src"))
     import tomlkit
 
@@ -164,7 +162,7 @@ def main(argv=None, *, source=None, expected_original=..., recipient_builder=Non
     if args.zond:
         doc = tomlkit.parse(source)
         socket_path = (
-            Path(tomllib.loads(previous_zond).get("runtime_dir", default_socket().parent))
+            Path(tomllib.loads(previous_zond or "").get("runtime_dir", default_socket().parent))
             / "credential.sock"
         )
         if "zond" not in doc:
@@ -175,7 +173,7 @@ def main(argv=None, *, source=None, expected_original=..., recipient_builder=Non
     settings = Settings.from_data(data, config)
     candidate = (
         (recipient_builder or recipient_config)(
-            previous_zond, config, data["connections"], settings
+            previous_zond or "", config, data["connections"], settings
         )
         if args.zond
         else None
@@ -208,7 +206,7 @@ def main(argv=None, *, source=None, expected_original=..., recipient_builder=Non
         legacy.enable_linger()
     if (config.read_text() if config.exists() else None) != original:
         raise ValueError("Folio configuration changed during setup; rerun")
-    if candidate is not None and zond.read_text() != previous_zond:
+    if candidate is not None and (zond.read_text() if zond.exists() else None) != previous_zond:
         raise ValueError("zond configuration changed during setup; rerun")
     if (unit.read_text() if unit.exists() else None) != previous_unit:
         raise ValueError("Folio service unit changed during setup; rerun")

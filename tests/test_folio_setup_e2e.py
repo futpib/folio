@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import socket
 import subprocess
 import sys
 import time
-import tomllib
 import uuid
 from pathlib import Path
 
@@ -16,7 +16,7 @@ import httpx
 import pytest
 
 from folio import cli, configure
-from folio.broker import identity_path
+from folio.broker import ServiceBroker, identity_path
 from folio.config import Settings
 
 pytestmark = pytest.mark.skipif(
@@ -25,8 +25,11 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.mark.parametrize(
+    ("policy", "provider"), [("custom", "binance"), ("missing", "ibkr"), ("empty", "ibkr")]
+)
 def test_setup_registers_identity_restarts_standalone_service_and_rolls_back_failure(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, policy, provider
 ):
     monkeypatch.setattr("folio.credentials.DEFAULT_ENV_FILE", tmp_path / ".env.local")
     zondd = Path(os.environ["FOLIO_TEST_ZONDD"])
@@ -43,14 +46,35 @@ def test_setup_registers_identity_restarts_standalone_service_and_rolls_back_fai
     for name, executable in (("zondd", zondd), ("zondctl", zondctl)):
         (binaries / name).symlink_to(executable)
     monkeypatch.setenv("PATH", str(binaries) + os.pathsep + os.environ["PATH"])
-    run_dir = tmp_path / "run"
+    runtime = tmp_path / "runtime"
+    runtime.mkdir(mode=0o700)
+    manager_runtime = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    real_run = subprocess.run
+
+    def run(command, **kwargs):
+        if command[0] == "systemctl":
+            kwargs["env"] = {**kwargs.get("env", os.environ), "XDG_RUNTIME_DIR": manager_runtime}
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    run_dir = tmp_path / "run" if policy == "custom" else runtime / "zondd"
     zond_config = config_home / "zondd/config.toml"
     zond_config.parent.mkdir()
-    zond_config.write_text(f"runtime_dir = {json.dumps(str(run_dir))}\n")
-    zond_config.chmod(0o600)
+    original_policy = (
+        f"runtime_dir = {json.dumps(str(run_dir))}\n"
+        if policy == "custom"
+        else ""
+        if policy == "empty"
+        else None
+    )
+    if original_policy is not None:
+        zond_config.write_text(original_policy)
+        zond_config.chmod(0o600)
     unit = tmp_path / zond_unit
     unit.write_text(
         f"[Service]\nExecStart={zondd} serve --config {zond_config}\n"
+        f"Environment=XDG_RUNTIME_DIR={runtime}\n"
         "[Install]\nWantedBy=default.target\n"
     )
     module = configure.installer()
@@ -68,7 +92,7 @@ def test_setup_registers_identity_restarts_standalone_service_and_rolls_back_fai
         "--config",
         str(config),
         "setup",
-        "binance",
+        provider,
         "--yes",
         "--no-linger",
         "--port",
@@ -76,21 +100,46 @@ def test_setup_registers_identity_restarts_standalone_service_and_rolls_back_fai
         "--storage",
         str(tmp_path / "state"),
     ]
+    if provider == "ibkr":
+        ibkr = tmp_path / "ibkr.toml"
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            ibkr.write_text(f"[tws]\nport={free.getsockname()[1]}\n")
+        arguments += ["--ibkr-config", str(ibkr), "--ibkr-gateway", "paper"]
 
     def call(arguments):
         monkeypatch.setattr(sys, "argv", arguments)
         cli.main()
 
-    def sessions():
+    def control(*args):
         result = subprocess.run(
-            [str(zondctl), "--runtime-dir", str(run_dir), "--json", "pending"],
+            [str(zondctl), "--runtime-dir", str(run_dir), "--json", *args],
             check=True,
             capture_output=True,
         )
-        return json.loads(result.stdout)["recipients"]
+        return json.loads(result.stdout)
+
+    def sessions():
+        return control("pending")["recipients"]
 
     try:
         subprocess.run(["systemctl", "--user", "link", str(unit)], check=True, capture_output=True)
+        subprocess.run(["systemctl", "--user", "start", zond_unit], check=True)
+        for _ in range(100):
+            if (run_dir / "admin.sock").exists():
+                break
+            time.sleep(0.1)
+        else:
+            pytest.fail("Zond did not create its admin socket")
+        proposal = control(
+            "--principal",
+            "default",
+            "propose-rule",
+            "--no-wait",
+            "rule setup-fixture() { run /usr/bin/true }",
+        )["proposal"]
+        control("approve-rule", proposal["id"], "--digest", proposal["digest"], "--permanent")
+        previous_policy = control("--principal", "default", "permissions")["permissions"]["policy"]
         with socket.socket() as occupied:
             occupied.bind(("127.0.0.1", 0))
             occupied.listen()
@@ -101,7 +150,7 @@ def test_setup_registers_identity_restarts_standalone_service_and_rolls_back_fai
             assert error.value.code == 1
         assert not config.exists()
         assert not (config_home / "systemd/user" / folio_unit).exists()
-        assert set(tomllib.loads(zond_config.read_text())) == {"runtime_dir"}
+        assert (zond_config.read_text() if zond_config.exists() else None) == original_policy
         fragment = subprocess.run(
             ["systemctl", "--user", "show", folio_unit, "--property=FragmentPath", "--value"],
             capture_output=True,
@@ -112,17 +161,46 @@ def test_setup_registers_identity_restarts_standalone_service_and_rolls_back_fai
         call(arguments)
         with httpx.Client(trust_env=False) as client:
             result = client.get(f"http://127.0.0.1:{port}/v1/connections").json()
-            assert result[0]["id"] == "binance" and result[0]["worker"] == "foliod"
+            assert result[0]["id"] == provider and result[0]["worker"] == "foliod"
         assert not sessions(), "Setup authenticates its test session then disconnects"
         settings = Settings.load(config)
         assert settings.zond_socket == run_dir / "credential.sock"
-        key_file = identity_path(settings, settings.connection("binance"))
+        key_file = identity_path(settings, settings.connection(provider))
         identity = key_file.read_bytes()
         registered = zond_config.read_bytes()
         assert b"credential_adapters" not in registered and b"key_sha256" in registered
         assert identity.strip() not in registered
         assert key_file.stat().st_mode & 0o777 == 0o600
         assert key_file.parent.stat().st_mode & 0o777 == 0o700
+        assert zond_config.stat().st_mode & 0o777 == 0o600
+        permissions = control("--principal", "default", "permissions")["permissions"]
+        assert permissions["policy"] == previous_policy
+        assert any(
+            rule["proposal"]["id"] == proposal["id"] and rule["status"] == "active"
+            for rule in permissions["rules"]
+        )
+        if provider == "ibkr":
+
+            async def login_form():
+                broker = ServiceBroker(settings, settings.connection(provider))
+                try:
+                    ident = await broker.challenge(
+                        "IB Gateway",
+                        [
+                            {"id": "username", "label": "Username", "kind": "text"},
+                            {"id": "password", "label": "Password", "kind": "secret"},
+                        ],
+                        "https://www.interactivebrokers.com",
+                    )
+                    forms = control("pending")["interactions"]
+                    assert len(forms) == 1 and forms[0]["challenge_id"] == ident
+                    assert forms[0]["recipient"]["name"] == "folio-ibkr"
+                    await broker.withdraw(ident)
+                    assert not control("pending")["interactions"]
+                finally:
+                    broker.close()
+
+            asyncio.run(login_form())
 
         def folio_pid():
             return subprocess.run(
@@ -143,7 +221,7 @@ def test_setup_registers_identity_restarts_standalone_service_and_rolls_back_fai
                             "id": 1,
                             "body": {
                                 "method": "authenticate",
-                                "recipient": "folio-binance",
+                                "recipient": "folio-" + provider,
                                 "key": identity.decode().strip(),
                             },
                         }
@@ -153,16 +231,16 @@ def test_setup_registers_identity_restarts_standalone_service_and_rolls_back_fai
             )
             assert json.loads(active_recipient.makefile("rb").readline())["body"]["type"] == "ready"
             # The setup probe can verify identity while another credential session is active.
-            call([*arguments, "--history-days", "30"])
+            call([*arguments, "--max-pages", "30"])
         assert folio_pid() != initial_pid
         assert key_file.read_bytes() == identity and zond_config.read_bytes() == registered
         assert not sessions(), "Idle Folio does not connect to Zond"
-        assert Settings.load(config).connection("binance").binance.history_days == 30
+        assert Settings.load(config).connection(provider).max_pages == 30
         pid_before_zond_restart = folio_pid()
         subprocess.run(["systemctl", "--user", "restart", zond_unit], check=True)
         assert folio_pid() == pid_before_zond_restart
         unchanged_config = config.read_bytes()
-        call([*arguments, "--history-days", "30"])
+        call([*arguments, "--max-pages", "30"])
         assert config.read_bytes() == unchanged_config
         assert key_file.read_bytes() == identity and zond_config.read_bytes() == registered
         original = config.read_bytes()

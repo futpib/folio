@@ -79,3 +79,35 @@ def test_setup_preserves_a_concurrent_service_unit_edit(tmp_path, monkeypatch):
         setup.main(["--no-linger"])
     assert unit.read_text() == changed
     assert config.read_text() == original
+
+
+@pytest.mark.parametrize("original_policy", [None, ""])
+def test_setup_preserves_policy_created_during_default_registration(
+    tmp_path, monkeypatch, original_policy
+):
+    import subprocess
+
+    config = tmp_path / "folio/config.toml"
+    config.parent.mkdir()
+    original = '[connections.wolt]\nprovider="wolt"\ncredential_adapter=false\n'
+    config.write_text(original)
+    zond = tmp_path / "zondd/config.toml"
+    zond.parent.mkdir()
+    if original_policy is not None:
+        zond.write_text(original_policy)
+    changed = "# saved by administrator during setup\n[approvals]\nenabled=false\n"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(setup.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(setup.os, "getuid", lambda: 1000)
+    monkeypatch.setattr(setup.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1))
+
+    def run(*command, **kwargs):
+        if command[0] == "uv":
+            zond.write_text(changed)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(setup.legacy, "run", run)
+    with pytest.raises(ValueError, match="zond configuration changed"):
+        setup.main(["--zond", "--no-linger"])
+    assert zond.read_text() == changed
+    assert config.read_text() == original

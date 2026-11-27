@@ -17,6 +17,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from folio import credentials
+from folio import ibkr as ibkr_connector
 from folio.config import Settings
 from folio.configure import recipient_config
 from folio.gateway import GatewayProcess
@@ -108,6 +109,7 @@ reconnect_delay_seconds = 0.2
         return [sys.executable, str(SCRIPT), "launch", str(base)]
 
     GatewayProcess.command = command
+    ibkr_connector.GatewayService = GatewayProcess
     connector = IbkrConnector(settings.connection("ibkr"), settings=settings)
     gateway = connector.app.state.gateway._gateway
 

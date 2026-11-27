@@ -173,11 +173,29 @@ if __name__ == "__main__":
     if sys.argv[1] == "--gateway":
         with suppress(BrokenPipeError):
             gateway(int(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]))
+    elif sys.argv[1] == "--supervisor":
+        from folio.gateway import GatewayProcess
+        from folio.gateway_service import main
+
+        GatewayProcess.command = command
+        sys.argv.pop(1)
+        main()
     else:
-        from folio import credentials
+        from folio import credentials, ibkr
         from folio.cli import daemon
         from folio.gateway import GatewayProcess
+        from folio.gateway_service import GatewayService
 
         credentials.DEFAULT_ENV_FILE = Path.cwd() / ".env.local"
         GatewayProcess.command = command
+        if sys.argv[1] == "--persistent-daemon":
+            original = GatewayService.command
+
+            def supervisor_command(self):
+                return [sys.executable, __file__, "--supervisor", *original(self)[3:]]
+
+            GatewayService.command = supervisor_command
+            sys.argv.pop(1)
+        else:
+            ibkr.GatewayService = GatewayProcess
         daemon()

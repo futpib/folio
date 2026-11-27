@@ -149,6 +149,7 @@ class Settings:
     port: int = 8080
     chromium: str | None = None
     zond_socket: Path | None = None
+    config_path: Path | None = None
 
     @classmethod
     def load(cls, path: Path) -> Settings:
@@ -265,7 +266,7 @@ class Settings:
             if not isinstance(zond_socket, str) or not Path(zond_socket).is_absolute():
                 raise ConfigError("zond.socket must be an absolute credential socket path")
             zond_socket = Path(zond_socket)
-        return cls(state.resolve(), tuple(connections), port, chromium, zond_socket)
+        return cls(state.resolve(), tuple(connections), port, chromium, zond_socket, path)
 
     def connection(self, name: str) -> Connection:
         for connection in self.connections:

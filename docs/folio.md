@@ -183,9 +183,18 @@ the API port, read-only access and localhost restrictions. An open TCP port
 alone is not readiness. Concurrent reads share the process.
 Cached reads, health/status checks and daemon startup do not launch Gateway.
 Existing running Gateway/TWS sessions are reused and left running when Folio
-stops. A Gateway launched by Folio stays alive for later reads, is stopped with
-Folio, and is restarted on the next read if it has exited. Failed, timed-out or
-cancelled startup cleans up its process group and pending credential form.
+stops. On Linux with a systemd user manager, Folio starts its managed Gateway in
+the independent `folio-ibgateway-PORT.service` on the first live read. Restarting
+or stopping Folio leaves Gateway, its authenticated session and pending Zond
+login forms running; the next read reconnects. Failed or timed-out Gateway
+startup cleans up its process group and credential form, and another read retries.
+Cancelling a read does not cancel the shared Gateway login.
+
+To deliberately end a managed session, stop its service, for example
+`systemctl --user stop folio-ibgateway-4001.service`. A later live read starts it
+again. A changed Gateway mode, settings directory or credential routing requires
+this explicit stop before Folio will reuse the port. The first upgrade from the
+older Folio-owned process still ends that old process when Folio restarts.
 
 The bundled launcher reads `IBKR_USERNAME` and `IBKR_PASSWORD` from `.env.local`.
 With `credential_adapter = true`, `folio setup --yes` registers `folio-ibkr` with
@@ -215,7 +224,7 @@ Unsupported controls report `unsupported_auth_prompt` instead of being acted on.
 Follow Gateway login progress in the service journal or the retained connection log:
 
 ```sh
-journalctl --user -u folio.service -f -o cat | rg --line-buffered 'gateway_|credentials_'
+journalctl --user -u folio-ibgateway-4001.service -f -o cat
 folio logs ibkr --follow
 ```
 
@@ -240,8 +249,9 @@ Diagnostics contain fixed stage names, not usernames, passwords, window titles,
 dialog text, raw Gateway output or exception messages. Raw Gateway stdout/stderr
 remain suppressed. A stall at `starting` with no later stage means the Java agent
 has not reported its first observation; check launcher installation/build issues.
-After deploying adapter changes, restart `folio.service` and trigger a new live
-read. The launcher rebuilds the Java agent at startup.
+After deploying Gateway adapter changes, stop `folio-ibgateway-PORT.service` and
+trigger a new live read. The launcher rebuilds the Java agent at startup. Changes
+to Folio's HTTP API only require restarting `folio.service`.
 
 Only one connection may manage a given API port or settings directory. Additional
 IBKR connections can share that Gateway with distinct client IDs and no `gateway`

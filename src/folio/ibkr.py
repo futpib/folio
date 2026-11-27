@@ -8,7 +8,8 @@ from ibkr_tws_http.config import Settings as IbkrSettings
 
 from .calls import CallRequest, response_result, target
 from .config import Connection
-from .gateway import GatewayFailed, GatewayProcess, OnDemandGateway
+from .gateway import GatewayFailed, OnDemandGateway
+from .gateway_service import GatewayService
 from .models import ConnectorError, LoginRequired, Record, Snapshot
 
 
@@ -18,7 +19,7 @@ class IbkrConnector:
             ibkr = IbkrSettings.load(connection.ibkr_config)
             gateway = None
             if connection.gateway is not None:
-                gateway = OnDemandGateway(ibkr.tws, GatewayProcess(settings, connection, ibkr.tws))
+                gateway = OnDemandGateway(ibkr.tws, GatewayService(settings, connection, ibkr.tws))
             app = create_app(ibkr, gateway)
         self.app = app
 

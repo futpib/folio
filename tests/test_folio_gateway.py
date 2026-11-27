@@ -51,6 +51,9 @@ def alive(pid):
 
 @pytest.fixture
 def configured(tmp_path, monkeypatch):
+    # Exercise the process supervisor directly here; separate service/restart
+    # coverage lives in test_folio_gateway_service.py.
+    monkeypatch.setattr("folio.ibkr.GatewayService", GatewayProcess)
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "runtime"))
     monkeypatch.setattr(GatewayProcess, "command", command)
     api_port = free_port()

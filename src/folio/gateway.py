@@ -1,4 +1,4 @@
-"""On-demand IB Gateway process and its private login pipe, owned by Folio."""
+"""IB Gateway process and login pipe, owned by its independent supervisor."""
 
 from __future__ import annotations
 

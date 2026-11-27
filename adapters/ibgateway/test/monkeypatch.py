@@ -168,6 +168,9 @@ def main():
         )
     if mode == "launch":
         original_exec = os.execv
+        gateway_mode = (
+            (base / "gateway-mode").read_text() if (base / "gateway-mode").exists() else "paper"
+        )
 
         def patched_exec(executable, command):
             command = [
@@ -178,6 +181,8 @@ def main():
             ]
             index = next(i for i, arg in enumerate(command) if arg.startswith("-javaagent:"))
             command.insert(index, f"-javaagent:{HERE.parent}/build/authentication-patch.jar={base}")
+            if (base / "real-api").exists():
+                command.insert(index, "-Dfolio.test.real-api=true")
             original_exec(executable, command)
 
         os.execv = patched_exec
@@ -186,7 +191,7 @@ def main():
             "--settings-dir",
             str(base / "settings"),
             "--mode",
-            "paper",
+            gateway_mode,
             "--api-port",
             str(API_PORT),
         ]

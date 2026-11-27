@@ -123,6 +123,22 @@ def test_live_read_after_gateway_crash_restarts_on_demand(configured):
         assert len(directory.joinpath("launches").read_text().splitlines()) == 2
 
 
+def test_managed_gateway_waits_for_verified_settings_after_api_connects(configured):
+    config, directory = configured
+    directory.mkdir()
+    waiting = directory / "hold_ready"
+    waiting.touch()
+    with TestClient(create_app(Settings.load(config))) as client, ThreadPoolExecutor(1) as pool:
+        future = pool.submit(client.get, "/v1/connections/ibkr/live/accounts")
+        try:
+            wait(lambda: client.get("/v1/status").json()["tws_connected"])
+            with pytest.raises(TimeoutError):
+                future.result(timeout=0.3)
+        finally:
+            waiting.unlink()
+        assert future.result(timeout=5).json()["ok"]
+
+
 @pytest.mark.parametrize("failure", ["crash", "missing_credentials", "hold"])
 def test_failed_startup_reports_actionable_error_and_cleans_process(configured, failure):
     config, directory = configured
@@ -417,7 +433,10 @@ def test_real_zond_login_decline_retry_missing_fields_and_cleanup(configured):
     not os.environ.get("FOLIO_TEST_REAL_GATEWAY"),
     reason="set FOLIO_TEST_REAL_GATEWAY for installed Gateway E2E",
 )
-def test_installed_gateway_on_demand_with_offline_login_and_real_settings(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["paper", "live"])
+def test_installed_gateway_on_demand_with_offline_login_and_real_settings(
+    tmp_path, monkeypatch, mode
+):
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "runtime"))
     script = Path(__file__).with_name("ibkr_gateway_real.py")
     result = subprocess.run(
@@ -428,6 +447,7 @@ def test_installed_gateway_on_demand_with_offline_login_and_real_settings(tmp_pa
             str(script),
             str(tmp_path),
             os.readlink("/proc/self/ns/net"),
+            mode,
         ],
         capture_output=True,
         text=True,

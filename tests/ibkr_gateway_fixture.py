@@ -111,6 +111,8 @@ def gateway(port, directory, env_file):
         time.sleep(0.05)
     with Server(("127.0.0.1", port), Peer) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        while (directory / "hold_ready").exists():
+            time.sleep(0.05)
         if ident is not None:
             send(method="result", challenge_id=ident, outcome="succeeded")
             assert receive()["type"] == "recorded"

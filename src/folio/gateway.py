@@ -40,6 +40,7 @@ class GatewayProcess:
         self.process = None
         self.protocol = None
         self.failure = None
+        self.ready = False
 
     def command(self):
         return [
@@ -103,6 +104,7 @@ class GatewayProcess:
                 self.process = await spawning
                 raise
             self.failure = None
+            self.ready = False
             await self.send(type="ready", version=1, session_id=f"folio-{self.process.pid}")
             self.protocol = asyncio.create_task(self.relay(), context=contextvars.Context())
         except BaseException:
@@ -111,13 +113,13 @@ class GatewayProcess:
 
     async def ensure(self, connected):
         async with self.lock:
-            if connected():
+            if connected() and (self.process is None or self.ready) and self.failure is None:
                 return
             if self.process is not None and self.process.returncode is not None:
                 await self.stop()
             deadline = time.monotonic() + self.options.startup_timeout_seconds
             try:
-                while not connected():
+                while not (connected() and (self.process is None or self.ready)):
                     if self.failure is not None:
                         raise self.failure
                     if self.process is not None and self.process.returncode is not None:
@@ -127,8 +129,8 @@ class GatewayProcess:
                             "IB Gateway did not become ready in time. Complete IBKR Mobile "
                             "approval if requested, check the Gateway settings, then retry."
                         )
-                    # An open socket prevents a duplicate launch; only the TWS API handshake
-                    # below establishes readiness, including the configured client ID.
+                    # A managed Gateway must verify its API settings as well as complete
+                    # the TWS handshake; an open socket only prevents a duplicate launch.
                     if self.process is None and not await self.listening():
                         await self.launch()
                     await asyncio.sleep(0.1)
@@ -166,12 +168,14 @@ class GatewayProcess:
                     message = json.loads(raw)
                     method = message.get("method")
                     if method == "status":
+                        self.ready = message.get("state") == "ready"
                         if message.get("state") == "failed":
                             self.failure = LoginRequired(
                                 "IB Gateway sign-in failed; retry the read."
                             )
                         await self.send(type="recorded")
                     elif method == "challenge":
+                        self.ready = False
                         if ident is not None:
                             raise ValueError("overlapping Gateway login")
                         if self.broker is None:
@@ -256,6 +260,7 @@ class GatewayProcess:
                 "IB Gateway launcher failed. Check ib-tws, Java, Xvfb and Gateway settings."
             )
         finally:
+            self.ready = False
             for task in (line, answer):
                 if task is not None:
                     task.cancel()
@@ -288,6 +293,7 @@ class GatewayProcess:
             os.close(self.lock_fd)
             self.lock_fd = None
         self.failure = None
+        self.ready = False
 
 
 class OnDemandGateway(OfficialGateway):

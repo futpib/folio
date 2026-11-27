@@ -130,11 +130,14 @@ FOLIO_TEST_ZONDD=/usr/bin/zondd FOLIO_TEST_REAL_GATEWAY=1 \
   uv run pytest tests/test_folio_gateway.py
 ```
 
-The installed-Gateway test uses the real launcher, login controls and API settings
-inside a network namespace containing only loopback. Authentication and the TWS
-peer are test fixtures; this does not sign in to a live IBKR account. It verifies
-on-demand launch, waiting for simulated mobile approval, session reuse and
-cleanup of the Java/Xvfb process group.
+The installed-Gateway test uses the real launcher, login controls, API settings
+and API listener inside a network namespace containing only loopback. It replaces
+authentication with an offline session in both paper and live modes; it does not
+sign in to an IBKR account or supply account data. It verifies automatic port and
+read-only configuration, the real TWS handshake, waiting for simulated mobile
+approval, session reuse and cleanup of the Java/Xvfb process group. Folio waits
+for both the API connection and the launcher's verified-settings confirmation
+before admitting managed Gateway requests.
 
 ```sh
 cargo build --manifest-path "$HOME/code/zondd/Cargo.toml" --workspace --bins

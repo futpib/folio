@@ -30,6 +30,11 @@ final class GatewaySession {
                 field("m_readOnlyApi").set(settings, false);
                 field("m_allowOnlyLocalhost").set(settings, false);
                 frame.b(control);
+                if (Boolean.getBoolean("folio.test.real-api")) {
+                    frame.onLoginSuccess();
+                    // Start Gateway's own socket listener after the offline login.
+                    control.bv().D();
+                }
                 // A user can customize the real Gateway title.
                 frame.setTitle("My trading session");
                 frame.setVisible(true);

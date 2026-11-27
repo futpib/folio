@@ -8,7 +8,6 @@ import json
 import os
 import subprocess
 import sys
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -18,6 +17,7 @@ from fastapi.testclient import TestClient
 from folio import credentials
 from folio.config import Settings
 from folio.gateway import GatewayProcess
+from folio.ibkr import IbkrConnector
 from folio.service import create_app
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +50,8 @@ def group_pids(group):
 
 def main():
     base = Path(sys.argv[1])
+    mode = sys.argv[3]
+    assert mode in {"paper", "live"}
     assert os.readlink("/proc/self/ns/net") != sys.argv[2], "requires a private network namespace"
     subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
     links = json.loads(subprocess.check_output(["ip", "-j", "link", "show"]))
@@ -58,6 +60,8 @@ def main():
     patch = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(patch)
     patch.build_patch()
+    (base / "real-api").touch()
+    (base / "gateway-mode").write_text(mode)
     credentials.DEFAULT_ENV_FILE = base / ".env.local"
     credentials.DEFAULT_ENV_FILE.write_text(
         "IBKR_USERNAME=test-user\nIBKR_PASSWORD=test-gateway-password\n"
@@ -77,7 +81,7 @@ reconnect_delay_seconds = 0.2
                     "provider": "ibkr",
                     "ibkr_config": str(ibkr),
                     "gateway": {
-                        "mode": "paper",
+                        "mode": mode,
                         "settings_dir": str(base / "settings"),
                         "startup_timeout_seconds": 120,
                     },
@@ -93,18 +97,25 @@ reconnect_delay_seconds = 0.2
         return [sys.executable, str(SCRIPT), "launch", str(base)]
 
     GatewayProcess.command = command
-    threading.Thread(target=patch.api_loop, args=(base,), daemon=True).start()
-    with TestClient(create_app(settings)) as client, ThreadPoolExecutor(1) as pool:
+    connector = IbkrConnector(settings.connection("ibkr"), settings=settings)
+    gateway = connector.app.state.gateway._gateway
+    with (
+        TestClient(create_app(settings, connectors={"ibkr": connector})) as client,
+        ThreadPoolExecutor(1) as pool,
+    ):
         assert not client.get("/v1/status").json()["tws_connected"]
         assert not launches
-        future = pool.submit(client.get, "/v1/connections/ibkr/live/accounts")
+        # Exercise Folio's readiness path without inventing account data for the offline session.
+        future = pool.submit(client.portal.call, gateway._connected_client)
         wait(lambda: (base / "submitted").exists(), base)
         assert not future.done(), "API became ready before simulated mobile approval"
         (base / "accept-mfa").touch()
-        response = future.result(timeout=90)
-        assert response.is_success and response.json()["ok"], response.text
+        connected = future.result(timeout=90)
+        assert gateway.process.ready
+        status = client.get("/v1/status").json()
+        assert status["tws_connected"] and status["server_version"] >= 178, status
         wait(lambda: (base / "api-settings").read_text().strip() == "14002 true true", base)
-        assert client.get("/v1/accounts").is_success
+        assert client.portal.call(gateway._connected_client) is connected
         assert len(launches) == 1
         group = launches[0].process.pid
         pids = group_pids(group)

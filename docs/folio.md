@@ -176,7 +176,9 @@ startup_timeout_seconds = 300
 
 The first live API operation or sync starts Gateway if its API socket is absent.
 Folio waits for the authenticated TWS API connection, including its client ID;
-an open TCP port alone is not readiness. Concurrent reads share the process.
+for a Gateway it launches, it also waits for the launcher to save and verify
+the API port, read-only access and localhost restrictions. An open TCP port
+alone is not readiness. Concurrent reads share the process.
 Cached reads, health/status checks and daemon startup do not launch Gateway.
 Existing running Gateway/TWS sessions are reused and left running when Folio
 stops. A Gateway launched by Folio stays alive for later reads, is stopped with

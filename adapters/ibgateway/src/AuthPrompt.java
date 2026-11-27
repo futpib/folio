@@ -13,7 +13,7 @@ import javax.swing.event.HyperlinkEvent;
 import javax.swing.text.JTextComponent;
 import javax.swing.text.html.*;
 
-/** A bounded snapshot of a Gateway dialog, reviewed by the user before any action. */
+/** A bounded snapshot of a Gateway dialog, with explicit handling for known acknowledgments. */
 final class AuthPrompt {
     private static final ObjectMapper JSON = new ObjectMapper();
     final Window window;
@@ -166,6 +166,30 @@ final class AuthPrompt {
 
     boolean supported() { return supported; }
     boolean actionable() { return supported && !actions.isEmpty(); }
+
+    private Action credentialErrorAcknowledgment() {
+        if (!supported || !inputs.isEmpty() || !selections.isEmpty()
+            || !(window instanceof JDialog dialog)
+            || !plain(dialog.getTitle()).equalsIgnoreCase("Unrecognized Username or Password")) return null;
+        if (identity.stream().anyMatch(c -> c instanceof AbstractButton && !(c instanceof JButton))) return null;
+        var buttons = actions.stream().filter(action -> action.href() == null).toList();
+        if (buttons.size() != 1 || !(buttons.get(0).control() instanceof JButton)
+            || !buttons.get(0).label().equals("OK")) return null;
+        return buttons.get(0);
+    }
+
+    boolean credentialsRejected() { return credentialErrorAcknowledgment() != null; }
+
+    boolean dismissCredentialError(ApiConfiguration configuration, Window login) {
+        Action action = credentialErrorAcknowledgment();
+        if (action == null || !current(configuration, login)
+            || !action.control().isEnabled()) return false;
+        // Only acknowledge this exact error. Recovery links and other dialogs remain explicit.
+        SwingUtilities.invokeLater(() -> {
+            if (current(configuration, login) && action.control().isEnabled()) action.click();
+        });
+        return true;
+    }
 
     boolean same(AuthPrompt other) {
         return other != null && window == other.window && identity.equals(other.identity)

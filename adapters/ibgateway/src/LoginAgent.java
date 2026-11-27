@@ -27,6 +27,7 @@ public final class LoginAgent {
     private static volatile Login login;
     private static volatile AuthPrompt authPrompt;
     private static volatile AuthPrompt suppressedPrompt;
+    private static boolean rejectedCredentials;
     private static volatile String status = "starting";
     private static boolean diagnostics;
     private static volatile boolean watchingStartup;
@@ -233,9 +234,11 @@ public final class LoginAgent {
         try {
             watchingStartup = false;
             diagnose("reading_credentials");
-            values = localCredentials();
-            ObjectNode request = JSON.createObjectNode().put("method", "challenge")
-                .put("prompt", "Sign in to IB Gateway (" + mode + "). Approve IBKR Mobile authentication when prompted.");
+            // Once rejected, never silently reuse credentials from the local file in this process.
+            values = rejectedCredentials ? JSON.createObjectNode() : localCredentials();
+            ObjectNode request = JSON.createObjectNode().put("method", "challenge").put("retry_credentials", rejectedCredentials)
+                .put("prompt", (rejectedCredentials ? "IBKR rejected the username or password. Enter corrected credentials. " : "")
+                    + "Sign in to IB Gateway (" + mode + "). Approve IBKR Mobile authentication when prompted.");
             var fields = request.putArray("fields");
             if (!values.hasNonNull("username")) fields.add(JSON.createObjectNode().put("id", "username").put("label", "IBKR username").put("kind", "text"));
             if (!values.hasNonNull("password")) fields.add(JSON.createObjectNode().put("id", "password").put("label", "IBKR password").put("kind", "secret"));
@@ -318,14 +321,31 @@ public final class LoginAgent {
         setStatus("working");
         long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
         AuthPrompt handled = null;
+        boolean retryCredentials = false;
         while (System.nanoTime() < deadline) {
             AuthPrompt prompt = authPrompt;
             if (prompt != null && !prompt.supported()) {
                 watchingStartup = false; diagnose("unsupported_auth_prompt"); setStatus("failed"); return false;
             }
-            if (prompt == null) handled = null;
+            if (prompt == null) {
+                handled = null;
+                if (retryCredentials && login != null) {
+                    watchingStartup = false;
+                    return true;
+                }
+            }
             else if (prompt.actionable() && !prompt.same(handled)) {
-                if (!answerPrompt(prompt)) return false;
+                if (login != null && prompt.credentialsRejected()) {
+                    boolean[] dismissed = {false};
+                    SwingUtilities.invokeAndWait(() -> {
+                        Login current = login;
+                        if (current != null) dismissed[0] = prompt.dismissCredentialError(apiConfiguration, current.window());
+                    });
+                    if (!dismissed[0]) { Thread.sleep(200); continue; }
+                    rejectedCredentials = true;
+                    retryCredentials = true;
+                    diagnose("credentials_rejected");
+                } else if (!answerPrompt(prompt)) return false;
                 handled = prompt;
             }
             if (authPrompt == null && login == null && apiReady()) {

@@ -123,8 +123,11 @@ left untouched. Missing or ambiguous API settings controls prevent readiness.
 It supports bounded text/code fields, dropdowns, radio choices, buttons and text
 links. Unsupported controls fail explicitly; image/QR challenges and native
 passkey interactions require direct Gateway access. Account takeover requires
-the user's explicit Zond choice. The adapter does not enable trading or dismiss
-dialogs automatically. It reports an unavailable/failed state when it cannot
+the user's explicit Zond choice. The known English "Unrecognized Username or
+Password" dialog is acknowledged automatically when its sole button is `OK`.
+Folio then asks for both credentials again through Zond, without reusing rejected
+local values. Recovery links and other dialogs require explicit input. The adapter
+does not enable trading. It reports an unavailable/failed state when it cannot
 finish; this is not a guarantee of coverage for every IBKR authentication method.
 
 Keep `ibkr-tws-http` running as a separate service. It receives no credentials;
@@ -161,8 +164,9 @@ for both the API connection and the launcher's verified-settings confirmation
 before admitting managed Gateway requests.
 
 With `FOLIO_TEST_ZONDD` set, the interactive installed-Gateway case also tests
-consecutive Zond forms, explicit session takeover, withdrawal, and Gateway's
-original SMS-code controls and submit callback. Authentication remains offline.
+consecutive Zond forms, repeated credential rejection and correction, explicit
+session takeover, withdrawal, and Gateway's original error acknowledgment and
+SMS-code controls. Authentication remains offline.
 This case needs passwordless `sudo` to create a network-only namespace while
 preserving host UIDs for the credential-path checks; it drops privileges before
 starting the test, Folio, Zond or Gateway. Other Gateway cases use unprivileged

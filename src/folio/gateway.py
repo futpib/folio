@@ -35,6 +35,7 @@ STAGES = {
     "submitting_credentials",
     "login_not_submitted",
     "credentials_submitted",
+    "credentials_rejected",
     "waiting_login_completion",
     "waiting_gateway_window",
     "opening_api_settings",
@@ -277,6 +278,11 @@ class GatewayProcess:
                                 "Approve IBKR Mobile authentication when prompted."
                             )
                         )
+                        if not dialog and message.get("retry_credentials") is True:
+                            prompt = (
+                                "IBKR rejected the username or password. "
+                                "Enter corrected credentials. " + prompt
+                            )
                         if not isinstance(prompt, str) or len(prompt.encode()) > 4096:
                             raise ValueError("invalid Gateway prompt")
                         if dialog and any(field["id"] not in AUTH_FIELDS for field in fields):

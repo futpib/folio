@@ -108,6 +108,13 @@ public final class AuthenticationPatch {
                             boolean valid = Arrays.equals(password, "test-gateway-password".toCharArray()) && names.get(0).getText().equals("test-user");
                             Arrays.fill(password, '\0');
                             if (!valid) throw new IllegalStateException("unexpected test credentials");
+                            if (Files.deleteIfExists(directory.resolve("reject-credentials"))) {
+                                mark("credentials-rejected");
+                                // Use the installed Gateway's original acknowledgment and recovery links.
+                                twslaunch.jconnection.aV.a(window);
+                                mark("error-dismissed");
+                                return;
+                            }
                             names.get(0).setText(""); passwords.get(0).setText("");
                             login = window;
                             window.setVisible(false);

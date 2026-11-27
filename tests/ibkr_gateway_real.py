@@ -68,6 +68,8 @@ def main():
     patch.build_patch()
     (base / "real-api").touch()
     (base / "gateway-mode").write_text(mode)
+    if interactive:
+        (base / "reject-credentials").touch()
     credentials.DEFAULT_ENV_FILE = base / ".env.local"
     credentials.DEFAULT_ENV_FILE.write_text(
         "IBKR_USERNAME=test-user\n"
@@ -168,6 +170,18 @@ reconnect_delay_seconds = 0.2
             form = wait(pending, base)[0]
             assert [field["id"] for field in form["fields"]] == ["password"]
             answer(form, {"password": "test-gateway-password"})
+            wait(lambda: (base / "error-dismissed").exists(), base)
+            form = wait(pending, base)[0]
+            assert [field["id"] for field in form["fields"]] == ["username", "password"]
+            assert "IBKR rejected" in form["prompt"]
+            assert not (base / "submitted").exists(), "rejected credentials were resubmitted"
+            # A second rejection must also request a fresh answer, without restarting Gateway.
+            (base / "reject-credentials").touch()
+            answer(form, {"username": "test-user", "password": "test-gateway-password"})
+            form = wait(pending, base)[0]
+            assert [field["id"] for field in form["fields"]] == ["username", "password"]
+            assert "IBKR rejected" in form["prompt"]
+            answer(form, {"username": "test-user", "password": "test-gateway-password"})
         wait(lambda: (base / "submitted").exists(), base)
         assert not future.done(), "API became ready before simulated mobile approval"
 
@@ -180,6 +194,7 @@ reconnect_delay_seconds = 0.2
 
         wait(lambda: any(row["stage"] == "credentials_submitted" for row in stages()), base)
         if interactive:
+            assert sum(row["stage"] == "credentials_rejected" for row in stages()) >= 2
             for withdrawn in (True, False):
                 (base / "show-conflict").touch()
                 form = wait(pending, base)[0]
@@ -232,8 +247,9 @@ reconnect_delay_seconds = 0.2
             else:
                 raise AssertionError("read bypassed a pending authentication prompt")
             answer(form, {"auth_action": action(form, "Yes")})
-            assert future.result(timeout=30) is connected
-            assert gateway.process.ready
+            # The TWS reconnect loop may replace its client while Gateway handles a modal.
+            connected = future.result(timeout=30)
+            assert gateway.process.ready and gateway.status().connected
         logs = json.dumps(client.get("/v1/connections/ibkr/logs").json()["items"])
         assert "test-gateway-password" not in logs and "test-user" not in logs
         assert "654321" not in logs and "sign out" not in logs

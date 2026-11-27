@@ -9,6 +9,7 @@ public final class AuthPromptTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static JDialog choicesDialog;
     private static JComboBox<String> methods;
+    private static JDialog rejectionDialog;
     private static int clicked;
     private static void check(boolean condition) { if (!condition) throw new AssertionError(); }
 
@@ -65,6 +66,36 @@ public final class AuthPromptTest {
                 .put("auth_choice_1", "2: Security code").put("auth_action", "2: Cancel")));
         });
         SwingUtilities.invokeAndWait(() -> { check(clicked == 2); choicesDialog.dispose(); });
-        System.out.println("PASS: private inputs, changed prompts/controls, choices, unsupported controls");
+        SwingUtilities.invokeAndWait(() -> {
+            clicked = 0;
+            rejectionDialog = new JDialog((Frame)null, "Unrecognized Username or Password");
+            JPanel panel = new JPanel(); rejectionDialog.add(panel);
+            JButton ok = new JButton("OK");
+            ok.addActionListener(event -> { clicked = 3; rejectionDialog.dispose(); }); panel.add(ok);
+            JEditorPane link = new JEditorPane("text/html", "<html>Recover your account <a href='recovery'>here</a></html>");
+            link.setEditable(false); link.addHyperlinkListener(event -> clicked = 4); panel.add(link);
+            rejectionDialog.pack(); rejectionDialog.setVisible(true);
+            check(new AuthPrompt(rejectionDialog).credentialsRejected());
+            JButton cancel = new JButton("Cancel"); panel.add(cancel); rejectionDialog.pack();
+            check(!new AuthPrompt(rejectionDialog).credentialsRejected()); panel.remove(cancel);
+            JPasswordField code = new JPasswordField(10); panel.add(code); rejectionDialog.pack();
+            check(!new AuthPrompt(rejectionDialog).credentialsRejected()); panel.remove(code);
+            JRadioButton option = new JRadioButton("Sign out", true); panel.add(option); rejectionDialog.pack();
+            check(!new AuthPrompt(rejectionDialog).credentialsRejected()); panel.remove(option);
+            rejectionDialog.setTitle("Existing session detected"); rejectionDialog.pack();
+            check(!new AuthPrompt(rejectionDialog).credentialsRejected());
+            check(!new AuthPrompt(rejectionDialog).dismissCredentialError(new ApiConfiguration(14002), null));
+            rejectionDialog.setTitle("Unrecognized Username or Password");
+            AuthPrompt stale = new AuthPrompt(rejectionDialog);
+            check(stale.dismissCredentialError(new ApiConfiguration(14002), null));
+            rejectionDialog.setTitle("A different decision");
+        });
+        SwingUtilities.invokeAndWait(() -> {
+            check(clicked == 0 && rejectionDialog.isShowing());
+            rejectionDialog.setTitle("Unrecognized Username or Password");
+            check(new AuthPrompt(rejectionDialog).dismissCredentialError(new ApiConfiguration(14002), null));
+        });
+        SwingUtilities.invokeAndWait(() -> check(clicked == 3 && !rejectionDialog.isShowing()));
+        System.out.println("PASS: private inputs, changed prompts/controls, choices, bounded error acknowledgment");
     }
 }

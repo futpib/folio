@@ -193,8 +193,11 @@ choose whether to sign out an existing session. Review them in Zond Android or
 `zondctl review` on the Folio machine. IBKR Mobile approval still happens in IBKR
 Mobile; a pending form is withdrawn if that approval makes its dialog disappear.
 Changing an authentication dropdown opens a fresh form for the resulting controls.
-No dialog action is chosen automatically. Failed or declined sign-in is reported
-to the caller; another read can retry it.
+The known English "Unrecognized Username or Password" error is acknowledged
+automatically when its sole button is `OK`. Folio then requests both credentials
+again, without reusing rejected values from `.env.local` during that Gateway
+process. Recovery links and other dialog actions require explicit input. Failed
+or declined sign-in is reported to the caller; another read can retry it.
 
 Complete local credentials avoid the initial Zond form, but follow-up input still
 requires Zond. After upgrading from a credentials-only registration, run
@@ -218,7 +221,9 @@ waiting. Each event includes the stage, UI state, mode, API port and launcher PI
 means the Gateway login button was activated. `waiting_login_completion` and
 `waiting_gateway_window` do not prove that IBKR accepted the login or mobile
 approval. `ui=modal_dialog` means a modal window other than the managed settings
-dialog is visible. `waiting_auth_input` and `gateway_form_requested` identify
+dialog is visible. `credentials_rejected` records the recognized username/password
+error before fresh credentials are requested. `waiting_auth_input` and
+`gateway_form_requested` identify
 follow-up input; `auth_input_submitted`, `auth_input_declined` and
 `auth_prompt_changed` distinguish delivery, refusal and stale forms. A form's
 `succeeded` outcome records delivery to its controls, not successful IBKR login.

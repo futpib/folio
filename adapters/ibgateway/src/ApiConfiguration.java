@@ -13,13 +13,18 @@ final class ApiConfiguration {
     private JFrame gateway;
     private JDialog dialog;
     private boolean opening, closing, saved, verified;
+    private String stage = "waiting_gateway_window";
 
     ApiConfiguration(int port) { this.port = port; }
 
     void reset() {
         gateway = null; dialog = null;
         opening = false; closing = false; saved = false; verified = false;
+        stage = "waiting_gateway_window";
     }
+
+    String stage() { return stage; }
+    boolean owns(Window window) { return window == dialog; }
 
     boolean tick() {
         if (gateway != null && !gateway.isShowing()) reset();
@@ -42,6 +47,7 @@ final class ApiConfiguration {
             if (!opening) open();
             return false;
         }
+        stage = saved ? "verifying_api_settings" : "locating_api_controls";
         JTree tree = children(dialog).stream().filter(c -> c instanceof JTree)
             .map(c -> (JTree)c).findFirst().orElseThrow();
         TreeModel model = tree.getModel();
@@ -57,12 +63,17 @@ final class ApiConfiguration {
         JTextField socketPort = portField(dialog);
         AbstractButton ok = button(dialog, "OK");
         // Unknown or ambiguous controls never count as successfully configured.
-        if (readOnly == null || socketPort == null || ok == null || !ok.isEnabled()) return false;
+        if (readOnly == null || socketPort == null || ok == null || !ok.isEnabled()) {
+            stage = "api_controls_unavailable"; return false;
+        }
         if (saved) {
             if (!readOnly.isSelected() || !Integer.toString(port).equals(socketPort.getText())
-                || (localOnly != null && !localOnly.isSelected())) return false;
+                || (localOnly != null && !localOnly.isSelected())) {
+                stage = "api_settings_mismatch"; return false;
+            }
             verified = true;
         } else {
+            stage = "api_controls_unavailable";
             if (!readOnly.isEnabled() && !readOnly.isSelected()) return false;
             if (!socketPort.isEditable() || !socketPort.isEnabled()) return false;
             if (localOnly != null && !localOnly.isEnabled() && !localOnly.isSelected()) return false;
@@ -71,6 +82,7 @@ final class ApiConfiguration {
             socketPort.setText(Integer.toString(port));
             saved = true;
         }
+        stage = verified ? "verifying_api_settings" : "saving_api_settings";
         closing = true;
         // A modal dialog may run a nested event loop; do not block the scanner.
         SwingUtilities.invokeLater(ok::doClick);
@@ -89,6 +101,7 @@ final class ApiConfiguration {
                     JMenuItem item = menu.getItem(j);
                     if (item != null && "Settings".equals(item.getText()) && item.isEnabled()) {
                         gateway = frame; opening = true;
+                        stage = saved ? "verifying_api_settings" : "opening_api_settings";
                         SwingUtilities.invokeLater(item::doClick); return;
                     }
                 }

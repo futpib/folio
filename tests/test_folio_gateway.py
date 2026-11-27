@@ -139,6 +139,48 @@ def test_managed_gateway_waits_for_verified_settings_after_api_connects(configur
         assert future.result(timeout=5).json()["ok"]
 
 
+def test_login_diagnostics_are_visible_before_live_read_finishes(configured, capsys):
+    config, directory = configured
+    directory.mkdir()
+    hold = directory / "hold"
+    hold.touch()
+    with TestClient(create_app(Settings.load(config))) as client, ThreadPoolExecutor(1) as pool:
+        future = pool.submit(client.get, "/v1/connections/ibkr/live/accounts")
+        try:
+
+            def diagnostic_rows():
+                return [
+                    row
+                    for row in client.get("/v1/connections/ibkr/logs").json()["items"]
+                    if row["event"] == "gateway_login_stage"
+                    and row["fields"]["stage"] == "waiting_login_completion"
+                ]
+
+            rows = wait(diagnostic_rows)
+            assert not future.done()
+            assert len(rows) == 1
+            assert rows[0]["fields"]["ui"] == "modal_dialog"
+            assert rows[0]["fields"]["pid"] == int((directory / "launches").read_text())
+            assert "gateway_login_stage" in capsys.readouterr().err
+        finally:
+            hold.unlink()
+        assert future.result(timeout=5).json()["ok"]
+        logs = json.dumps(client.get("/v1/connections/ibkr/logs").json()["items"])
+        assert "fixture-password" not in logs and "fixture-user" not in logs
+
+
+def test_unknown_diagnostic_is_not_copied_into_errors_or_logs(configured, capsys):
+    config, directory = configured
+    directory.mkdir()
+    (directory / "bad_diagnostic").touch()
+    with TestClient(create_app(Settings.load(config))) as client:
+        result = client.get("/v1/connections/ibkr/live/accounts").json()
+        assert result["error"]["error_code"] == "gateway_failed"
+        logs = client.get("/v1/connections/ibkr/logs").json()["items"]
+        assert any(row["event"] == "gateway_login_failed" for row in logs)
+        assert "fixture-password" not in json.dumps([result, logs]) + capsys.readouterr().err
+
+
 @pytest.mark.parametrize("failure", ["crash", "missing_credentials", "hold"])
 def test_failed_startup_reports_actionable_error_and_cleans_process(configured, failure):
     config, directory = configured
@@ -155,6 +197,11 @@ def test_failed_startup_reports_actionable_error_and_cleans_process(configured, 
         assert result["ok"] is False and result["status"] == 503
         assert result["error"]["error_code"] in {"gateway_failed", "login_required"}
         assert "fixture-password" not in json.dumps(result)
+        if failure == "hold":
+            assert "waiting_login_completion" in result["error"]["detail"]
+            assert "modal_dialog" in result["error"]["detail"]
+            logs = client.get("/v1/connections/ibkr/logs").json()["items"]
+            assert any(row["event"] == "gateway_startup_timeout" for row in logs)
         pid = int(directory.joinpath("launches").read_text())
         child = int(directory.joinpath("child").read_text())
         wait(lambda: not alive(pid) and not alive(child))
@@ -289,6 +336,25 @@ def test_standalone_cli_live_read_starts_gateway(configured):
             assert json.loads(result.stdout)["ok"]
             assert "gateway_starting" in result.stderr
             assert "DU424242" not in result.stdout and "fixture-password" not in result.stderr
+            retained = subprocess.run(
+                [
+                    str(Path(sys.executable).parent / "folio"),
+                    "--config",
+                    str(config),
+                    "logs",
+                    "ibkr",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            assert retained.returncode == 0, retained.stderr
+            assert "gateway_login_stage" in retained.stdout
+            assert "fixture-password" not in retained.stdout
+            log.flush()
+            log.seek(0)
+            journal = log.read()
+            assert "gateway_login_stage" in journal and "fixture-password" not in journal
             pid = int(directory.joinpath("launches").read_text())
             child = int(directory.joinpath("child").read_text())
         finally:
@@ -419,6 +485,11 @@ def test_real_zond_login_decline_retry_missing_fields_and_cleanup(configured):
                 wait(lambda: request({"method": "pending"})["interactions"])
                 assert not future.result(timeout=10).json()["ok"]
                 wait(lambda: not request({"method": "pending"})["interactions"])
+                logs = client.get("/v1/connections/ibkr/logs").json()["items"]
+                assert {"credentials_requested", "credentials_completed"} <= {
+                    row["event"] for row in logs
+                }
+                assert "fixture-password" not in json.dumps(logs)
             wait(lambda: not request({"method": "pending"})["interactions"])
             audit = json.dumps(request({"method": "actions", "limit": 100}))
             assert "fixture-password" not in audit

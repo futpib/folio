@@ -9,6 +9,7 @@ public final class AuthenticationPatch {
     private static Window login;
     private static GatewaySession settings;
     private static String savedSettings;
+    private static JDialog blockedDialog;
     private static final Set<AbstractButton> patched = Collections.newSetFromMap(new IdentityHashMap<>());
 
     public static void premain(String options) {
@@ -41,6 +42,13 @@ public final class AuthenticationPatch {
 
     private static void scan() {
         try {
+            if (Files.deleteIfExists(directory.resolve("show-modal"))) {
+                blockedDialog = new JDialog(login, "test-user", Dialog.ModalityType.APPLICATION_MODAL);
+                blockedDialog.add(new JLabel("test-gateway-password"));
+                blockedDialog.pack();
+                SwingUtilities.invokeLater(() -> blockedDialog.setVisible(true));
+            }
+            if (Files.deleteIfExists(directory.resolve("dismiss-modal"))) blockedDialog.dispose();
             if (Files.deleteIfExists(directory.resolve("reauth")) && login != null) {
                 Files.deleteIfExists(directory.resolve("authenticated"));
                 Files.deleteIfExists(directory.resolve("submitted"));

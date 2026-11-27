@@ -10,6 +10,7 @@ public final class ApiConfigurationTest {
         Class<?> type = Class.forName("zond.ibgateway.ApiConfiguration");
         var constructor = type.getDeclaredConstructor(int.class); constructor.setAccessible(true);
         var tick = type.getDeclaredMethod("tick"); tick.setAccessible(true);
+        var stage = type.getDeclaredMethod("stage"); stage.setAccessible(true);
         for (String scenario : new String[]{"fresh", "custom-title", "already-configured", "missing", "ambiguous", "discarded"}) {
             GatewaySettingsFixture[] fixture = {null};
             SwingUtilities.invokeAndWait(() -> {
@@ -35,6 +36,10 @@ public final class ApiConfigurationTest {
             }
             boolean expected = Set.of("fresh", "custom-title", "already-configured").contains(scenario);
             if (ready[0] != expected) throw new AssertionError(scenario + ": readiness " + ready[0]);
+            if (!expected) {
+                String reason = scenario.equals("discarded") ? "api_settings_mismatch" : "api_controls_unavailable";
+                if (!reason.equals(stage.invoke(configuration))) throw new AssertionError(scenario + ": diagnostic stage");
+            }
             if (expected && (fixture[0].port != 14001 || !fixture[0].readOnly || !fixture[0].localOnly
                 || fixture[0].saves != 2)) throw new AssertionError("settings not saved and verified");
             if ((scenario.equals("missing") || scenario.equals("ambiguous")) && fixture[0].saves != 0)

@@ -18,11 +18,35 @@ from ibkr_tws_http.official import OfficialGateway
 from .broker import ServiceBroker, default_socket
 from .credentials import credential_path
 from .models import ConnectorError, LoginRequired
-from .observability import emit
-from .store import private_directory
+from .observability import Recorder, current, emit
+from .store import Store, private_directory
 
 ORIGIN = "https://www.interactivebrokers.com"
 ROOT = Path(__file__).resolve().parents[2]
+STAGES = {
+    "starting",
+    "waiting_login_window",
+    "reading_credentials",
+    "waiting_credentials",
+    "credentials_declined",
+    "submitting_credentials",
+    "login_not_submitted",
+    "credentials_submitted",
+    "waiting_login_completion",
+    "waiting_gateway_window",
+    "opening_api_settings",
+    "locating_api_controls",
+    "api_controls_unavailable",
+    "saving_api_settings",
+    "verifying_api_settings",
+    "api_settings_mismatch",
+    "api_settings_error",
+    "waiting_api_handshake",
+    "ready",
+    "login_timeout",
+    "login_error",
+}
+UI_STATES = {"unknown", "no_window", "login_form", "modal_dialog", "window"}
 
 
 class GatewayFailed(ConnectorError):
@@ -41,6 +65,23 @@ class GatewayProcess:
         self.protocol = None
         self.failure = None
         self.ready = False
+        # Gateway outlives individual reads, so its login events use a connection log.
+        self.recorder = Recorder(Store(settings.state_dir), connection)
+        self.stage, self.ui = "starting", "unknown"
+
+    def diagnostic(self, event, **fields):
+        self.recorder.emit(
+            event,
+            stage=self.stage,
+            ui=self.ui,
+            mode=self.options.mode,
+            api_port=self.tws.port,
+            pid=self.process.pid if self.process else None,
+            **fields,
+        )
+
+    def last_stage(self):
+        return f"Last observed stage: {self.stage}; UI: {self.ui}; API port: {self.tws.port}."
 
     def command(self):
         return [
@@ -105,7 +146,11 @@ class GatewayProcess:
                 raise
             self.failure = None
             self.ready = False
-            await self.send(type="ready", version=1, session_id=f"folio-{self.process.pid}")
+            self.stage, self.ui = "starting", "unknown"
+            self.diagnostic("gateway_login_stage")
+            await self.send(
+                type="ready", version=1, session_id=f"folio-{self.process.pid}", diagnostics=True
+            )
             self.protocol = asyncio.create_task(self.relay(), context=contextvars.Context())
         except BaseException:
             await self.stop()
@@ -123,11 +168,16 @@ class GatewayProcess:
                     if self.failure is not None:
                         raise self.failure
                     if self.process is not None and self.process.returncode is not None:
-                        raise GatewayFailed("IB Gateway exited before its API became ready.")
+                        self.diagnostic("gateway_exited", return_code=self.process.returncode)
+                        raise GatewayFailed(
+                            "IB Gateway exited before its API became ready. " + self.last_stage()
+                        )
                     if time.monotonic() >= deadline:
+                        self.diagnostic("gateway_startup_timeout", tws_connected=connected())
                         raise LoginRequired(
-                            "IB Gateway did not become ready in time. Complete IBKR Mobile "
-                            "approval if requested, check the Gateway settings, then retry."
+                            "IB Gateway did not become ready in time. "
+                            + self.last_stage()
+                            + " Check the Gateway login and settings, then retry."
                         )
                     # A managed Gateway must verify its API settings as well as complete
                     # the TWS handshake; an open socket only prevents a duplicate launch.
@@ -152,6 +202,7 @@ class GatewayProcess:
         await asyncio.wait_for(self.process.stdin.drain(), 5)
 
     async def relay(self):
+        token = current.set(self.recorder)
         line = asyncio.create_task(self.process.stdout.readline())
         answer = None
         ident = None
@@ -167,11 +218,22 @@ class GatewayProcess:
                         raise ValueError("Gateway pipe closed or frame too large")
                     message = json.loads(raw)
                     method = message.get("method")
-                    if method == "status":
-                        self.ready = message.get("state") == "ready"
-                        if message.get("state") == "failed":
+                    if method == "diagnostic":
+                        stage, ui = message.get("stage"), message.get("ui")
+                        if stage not in STAGES or ui not in UI_STATES:
+                            raise ValueError("unexpected Gateway diagnostic")
+                        if (stage, ui) != (self.stage, self.ui):
+                            self.stage, self.ui = stage, ui
+                            self.diagnostic("gateway_login_stage")
+                    elif method == "status":
+                        state = message.get("state")
+                        if state not in {"starting", "working", "ready", "unavailable", "failed"}:
+                            raise ValueError("unexpected Gateway state")
+                        self.ready = state == "ready"
+                        self.diagnostic("gateway_adapter_status", state=state)
+                        if state == "failed":
                             self.failure = LoginRequired(
-                                "IB Gateway sign-in failed; retry the read."
+                                "IB Gateway sign-in failed. " + self.last_stage()
                             )
                         await self.send(type="recorded")
                     elif method == "challenge":
@@ -255,9 +317,13 @@ class GatewayProcess:
                             values.clear()
         except LoginRequired as error:
             self.failure = error
+            self.diagnostic("gateway_login_failed", reason="credentials_unavailable")
         except (OSError, ValueError, TypeError, AttributeError, TimeoutError):
+            self.diagnostic("gateway_login_failed", reason="launcher_protocol_closed_or_invalid")
             self.failure = GatewayFailed(
-                "IB Gateway launcher failed. Check ib-tws, Java, Xvfb and Gateway settings."
+                "IB Gateway launcher failed. "
+                + self.last_stage()
+                + " Check ib-tws, Java, Xvfb and Gateway settings."
             )
         finally:
             self.ready = False
@@ -267,6 +333,7 @@ class GatewayProcess:
                     await asyncio.gather(task, return_exceptions=True)
             if self.broker is not None:
                 self.broker.close()
+            current.reset(token)
 
     async def stop(self):
         if self.protocol is not None:

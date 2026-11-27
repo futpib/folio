@@ -109,12 +109,34 @@ reconnect_delay_seconds = 0.2
         future = pool.submit(client.portal.call, gateway._connected_client)
         wait(lambda: (base / "submitted").exists(), base)
         assert not future.done(), "API became ready before simulated mobile approval"
+
+        def stages():
+            return [
+                row["fields"]
+                for row in client.get("/v1/connections/ibkr/logs").json()["items"]
+                if row["event"] == "gateway_login_stage"
+            ]
+
+        wait(lambda: any(row["stage"] == "credentials_submitted" for row in stages()), base)
+        (base / "show-modal").touch()
+        wait(lambda: any(row["ui"] == "modal_dialog" for row in stages()), base)
+        assert not future.done(), "adapter must not dismiss the blocking dialog"
+        (base / "dismiss-modal").touch()
         (base / "accept-mfa").touch()
         connected = future.result(timeout=90)
         assert gateway.process.ready
         status = client.get("/v1/status").json()
         assert status["tws_connected"] and status["server_version"] >= 178, status
         wait(lambda: (base / "api-settings").read_text().strip() == "14002 true true", base)
+        observed = {row["stage"] for row in stages()}
+        assert {
+            "opening_api_settings",
+            "saving_api_settings",
+            "verifying_api_settings",
+            "ready",
+        } <= observed, observed
+        logs = json.dumps(client.get("/v1/connections/ibkr/logs").json()["items"])
+        assert "test-gateway-password" not in logs and "test-user" not in logs
         assert client.portal.call(gateway._connected_client) is connected
         assert len(launches) == 1
         group = launches[0].process.pid

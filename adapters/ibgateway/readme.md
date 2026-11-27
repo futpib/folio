@@ -26,6 +26,15 @@ API socket responds to that handshake.
 A port merely accepting TCP is insufficient. Socket outages alone do not trigger
 a password prompt. Reappearing login controls do.
 
+When Folio owns the launcher, login and API settings stages are recorded live in
+`journalctl --user -u folio.service -f` and `folio logs ibkr --follow`, including
+whether a modal dialog is visible. Timeout errors retain the last stage. See the
+[diagnostic guide](../../docs/folio.md#on-demand-ib-gateway) for interpretation.
+Only fixed stage/UI codes are reported, never control values, window titles,
+dialog text or raw Gateway output. Folio advertises `diagnostics: true` in its
+private pipe greeting; the agent then sends one-way `diagnostic` messages without
+an acknowledgement. Legacy supervisors receive the original protocol only.
+
 ## Install
 
 The repository's [user-service setup](../../README.md#persistent-user-service)

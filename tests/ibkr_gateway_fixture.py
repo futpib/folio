@@ -77,7 +77,8 @@ def gateway(port, directory, env_file):
         stream.write(str(os.getpid()) + "\n")
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
     (directory / "child").write_text(str(child.pid))
-    assert receive()["type"] == "ready"
+    greeting = receive()
+    assert greeting["type"] == "ready"
     if (directory / "crash").exists():
         return
     values = read_credentials("ibkr", env_file)
@@ -106,6 +107,16 @@ def gateway(port, directory, env_file):
     values.clear()
     send(method="status", state="working")
     assert receive()["type"] == "recorded"
+    if greeting.get("diagnostics"):
+        for _ in range(2):
+            send(
+                method="diagnostic",
+                stage="fixture-password"
+                if (directory / "bad_diagnostic").exists()
+                else "waiting_login_completion",
+                ui="modal_dialog",
+                text="fixture-password",
+            )
     (directory / "submitted").touch()
     while (directory / "hold").exists():
         time.sleep(0.05)

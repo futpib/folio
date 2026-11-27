@@ -192,6 +192,32 @@ Mobile. With complete local credentials, Zond is not contacted; set
 `credential_adapter = false` to use only local credentials. Failed or declined
 sign-in is reported to the caller; another read can retry it.
 
+Follow Gateway login progress in the service journal or the retained connection log:
+
+```sh
+journalctl --user -u folio.service -f -o cat | rg --line-buffered 'gateway_|credentials_'
+folio logs ibkr --follow
+```
+
+`gateway_login_stage` reports changes as they happen, while the live read is still
+waiting. Each event includes the stage, UI state, mode, API port and launcher PID.
+`waiting_credentials` means the Zond form is pending; `credentials_submitted`
+means the Gateway login button was activated. `waiting_login_completion` and
+`waiting_gateway_window` do not prove that IBKR accepted the login or mobile
+approval. `ui=modal_dialog` means a modal window other than the managed settings
+dialog is visible; the adapter neither identifies its contents nor dismisses it.
+The API configuration stages distinguish opening, locating controls, saving and
+verifying settings, followed by `waiting_api_handshake` and `ready`.
+`gateway_adapter_status` reports readiness changes; `gateway_startup_timeout`
+and the read's error include the last observed stage and UI state.
+
+Diagnostics contain fixed stage names, not usernames, passwords, window titles,
+dialog text, raw Gateway output or exception messages. Raw Gateway stdout/stderr
+remain suppressed. A stall at `starting` with no later stage means the Java agent
+has not reported its first observation; check launcher installation/build issues.
+After deploying adapter changes, restart `folio.service` and trigger a new live
+read. The launcher rebuilds the Java agent at startup.
+
 Only one connection may manage a given API port or settings directory. Additional
 IBKR connections can share that Gateway with distinct client IDs and no `gateway`
 table. The launcher locks its settings directory and Folio locks the API port

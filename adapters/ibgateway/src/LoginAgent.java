@@ -26,6 +26,11 @@ public final class LoginAgent {
     private static volatile Window suppressed;
     private static volatile Login login;
     private static volatile String status = "starting";
+    private static boolean diagnostics;
+    private static volatile boolean watchingStartup;
+    private static volatile String phase = "waiting_login_window", ui = "no_window";
+    private static volatile String configurationStage = "waiting_gateway_window";
+    private static String reportedPhase, reportedUi;
     private static final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "zond-gateway-login"); t.setDaemon(true); return t;
     });
@@ -62,6 +67,8 @@ public final class LoginAgent {
             try {
                 JsonNode ready = replies.take();
                 if (!ready.path("type").asText().equals("ready") || ready.path("version").asInt() != 1) throw new IOException("unsupported broker");
+                diagnostics = ready.path("diagnostics").asBoolean(false);
+                diagnose("waiting_login_window");
                 SwingUtilities.invokeLater(() -> new javax.swing.Timer(500, event -> scan()).start());
             } catch (Exception ignored) { Runtime.getRuntime().halt(1); }
         });
@@ -104,9 +111,16 @@ public final class LoginAgent {
         if (login != null) {
             apiConfiguration.reset(); apiConfigured = false;
         } else {
-            try { apiConfigured = apiConfiguration.tick(); }
-            catch (RuntimeException ignored) { apiConfigured = false; }
+            try {
+                apiConfigured = apiConfiguration.tick();
+                configurationStage = apiConfiguration.stage();
+            }
+            catch (RuntimeException ignored) {
+                apiConfigured = false;
+                configurationStage = "api_settings_error";
+            }
         }
+        observe();
         if (busy) return;
         Login found = login;
         if (found != null && found.window() != suppressed) {
@@ -116,11 +130,41 @@ public final class LoginAgent {
             suppressed = null;
             busy = true;
             worker.submit(() -> {
-                try { setStatus(apiReady() ? "ready" : "unavailable"); }
+                try {
+                    boolean ready = apiReady();
+                    diagnose(ready ? "ready" : startupStage());
+                    setStatus(ready ? "ready" : "unavailable");
+                }
                 catch (Exception ignored) { Runtime.getRuntime().halt(1); }
                 finally { busy = false; }
             });
         }
+    }
+
+    private static String startupStage() {
+        return login != null ? "waiting_login_completion"
+            : apiConfigured ? "waiting_api_handshake" : configurationStage;
+    }
+
+    private static void observe() {
+        boolean visible = false, modal = false;
+        for (Window window : Window.getWindows()) {
+            if (!window.isShowing()) continue;
+            visible = true;
+            if (window instanceof JDialog dialog && dialog.isModal() && !apiConfiguration.owns(window)) modal = true;
+        }
+        ui = modal ? "modal_dialog" : login != null ? "login_form" : visible ? "window" : "no_window";
+        try { diagnose(watchingStartup ? startupStage() : phase); }
+        catch (IOException ignored) { Runtime.getRuntime().halt(1); }
+    }
+
+    private static synchronized void diagnose(String next) throws IOException {
+        phase = next;
+        if (!diagnostics || (next.equals(reportedPhase) && ui.equals(reportedUi))) return;
+        // Folio opts into one-way, fixed-vocabulary diagnostics. Never send UI text or values.
+        String observedUi = ui;
+        send(JSON.createObjectNode().put("method", "diagnostic").put("stage", next).put("ui", observedUi));
+        reportedPhase = next; reportedUi = observedUi;
     }
 
     private static synchronized void send(ObjectNode message) throws IOException {
@@ -172,6 +216,8 @@ public final class LoginAgent {
         boolean answered = false;
         ObjectNode values = null;
         try {
+            watchingStartup = false;
+            diagnose("reading_credentials");
             values = localCredentials();
             ObjectNode request = JSON.createObjectNode().put("method", "challenge")
                 .put("prompt", "Sign in to IB Gateway (" + mode + "). Approve IBKR Mobile authentication when prompted.");
@@ -181,6 +227,7 @@ public final class LoginAgent {
             request.putObject("context").put("application", "IB Gateway").put("mode", mode)
                 .put("api_port", apiPort).put("read_only_api", true);
             if (!fields.isEmpty()) {
+                diagnose("waiting_credentials");
                 send(request);
                 id = receive("opened").path("challenge_id").asText();
                 JsonNode answer;
@@ -195,7 +242,7 @@ public final class LoginAgent {
                 }
                 if (!id.equals(answer.path("challenge_id").asText())) throw new IOException("unexpected answer");
                 JsonNode supplied = answer.path("values");
-                if (!supplied.isObject()) { suppressed = target.window(); return; }
+                if (!supplied.isObject()) { diagnose("credentials_declined"); suppressed = target.window(); return; }
                 answered = true;
                 try {
                     if (withdrawing || login == null || login.window() != target.window()) {
@@ -210,6 +257,7 @@ public final class LoginAgent {
             // Re-check the exact controls on the EDT before delivering any secrets.
             boolean[] submitted = {false};
             ObjectNode credentials = values;
+            diagnose("submitting_credentials");
             SwingUtilities.invokeAndWait(() -> {
                 Login current = findLogin();
                 if (current == null || current.window() != target.window() || current.password() != target.password()) return;
@@ -218,23 +266,31 @@ public final class LoginAgent {
                 if (current.submit().isEnabled()) { current.submit().doClick(); submitted[0] = true; }
             });
             values.removeAll();
-            if (!submitted[0]) { result(id, "failed"); setStatus("failed"); suppressed = target.window(); return; }
+            if (!submitted[0]) { diagnose("login_not_submitted"); result(id, "failed"); setStatus("failed"); suppressed = target.window(); return; }
+            diagnose("credentials_submitted");
+            watchingStartup = true;
             setStatus("working");
             long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
             while (System.nanoTime() < deadline) {
-                if (login == null && apiReady()) { result(id, "succeeded"); setStatus("ready"); return; }
+                if (login == null && apiReady()) {
+                    watchingStartup = false; diagnose("ready");
+                    result(id, "succeeded"); setStatus("ready"); return;
+                }
                 Thread.sleep(1000);
             }
+            watchingStartup = false; diagnose("login_timeout");
             result(id, "failed"); setStatus("failed"); suppressed = target.window();
         } catch (Exception ignored) {
             // Neither application errors nor credential values go to logs or stdout.
             if (answered && id != null) {
                 try { result(id, "failed"); } catch (Exception ignoredAgain) {}
             }
-            try { setStatus("failed"); } catch (Exception ignoredAgain) {}
+            watchingStartup = false;
+            try { diagnose("login_error"); setStatus("failed"); } catch (Exception ignoredAgain) {}
             suppressed = target.window();
         } finally {
             if (values != null) values.removeAll();
+            watchingStartup = false;
             SwingUtilities.invokeLater(() -> target.password().setText(""));
             busy = false;
         }

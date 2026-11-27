@@ -164,3 +164,97 @@ provider = "binance"
         finally:
             daemon.terminate()
             daemon.wait(timeout=15)
+
+
+def test_actual_cli_reads_held_options_and_discovers_and_quotes_chains(tmp_path):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    config = tmp_path / "folio.toml"
+    config.write_text(f"""[server]
+port = {port}
+[storage]
+path = "state"
+[connections.ibkr]
+provider = "ibkr"
+ibkr_config = "ibkr.toml"
+""")
+    (tmp_path / "ibkr.toml").write_text("[tws]\nrequest_timeout_seconds = 0.25\n")
+    command = [str(Path(sys.executable).parent / "folio"), "--config", str(config)]
+    with (tmp_path / "daemon.log").open("w") as log:
+        daemon = subprocess.Popen(
+            [
+                sys.executable,
+                str(Path(__file__).with_name("folio_ibkr_fixture.py")),
+                "--config",
+                str(config),
+            ],
+            stdout=log,
+            stderr=log,
+            cwd=tmp_path,
+        )
+        try:
+            with httpx.Client(trust_env=False) as client:
+                for _ in range(100):
+                    try:
+                        if client.get(f"http://127.0.0.1:{port}/healthz").is_success:
+                            break
+                    except httpx.TransportError:
+                        pass
+                    time.sleep(0.05)
+                else:
+                    raise AssertionError("Folio did not start")
+
+            def read(resource, *args):
+                result = subprocess.run(
+                    [*command, "read", "ibkr", resource, *args],
+                    capture_output=True,
+                    timeout=15,
+                )
+                assert result.returncode == 0, result.stderr.decode() + result.stdout.decode()
+                return json.loads(result.stdout), result.stderr
+
+            definitions, _ = read("option-chains", "--live", "--symbol", "XXI")
+            assert definitions["items"][0]["expirations"] == ["20280121"]
+            held, stderr = read("options", "--live", "--timeout-seconds", "3", "--verbose")
+            assert held["ok"] and held["resource"] == "options"
+            assert held["scope"]["selection"] == "portfolio" and len(held["items"]) == 2
+            assert held["items"][0]["snapshot"]["implied_volatility"]["source"] == "model"
+            assert b"live_read_completed" in stderr
+            assert b"/v1/options/portfolio-snapshot" in stderr
+            chain, _ = read(
+                "options",
+                "--live",
+                "--symbol",
+                "XXI",
+                "--expiration",
+                "20280121",
+                "--strike-min",
+                "2.5",
+                "--strike-max",
+                "5",
+                "--market-data-type",
+                "delayed",
+                "--timeout-seconds",
+                "3",
+                "--max-contracts",
+                "4",
+                "--max-concurrency",
+                "2",
+            )
+            assert len(chain["items"]) == 4 and chain["scope"]["selection"] == "chain"
+            assert chain["summary"]["requested_market_data_type"] == "delayed"
+            for args, error in [
+                (["options"], b"requires --live"),
+                (["positions", "--market-data-type", "auto"], b"require --live"),
+                (["options", "--live", "--symbol", "XXI"], b"both --symbol and --expiration"),
+                (["options", "--live", "--max-concurrency", "100"], b"less than or equal to 40"),
+            ]:
+                invalid = subprocess.run(
+                    [*command, "read", "ibkr", *args], capture_output=True, timeout=10
+                )
+                assert invalid.returncode != 0
+                assert error in invalid.stdout + invalid.stderr
+        finally:
+            daemon.terminate()
+            daemon.wait(timeout=15)

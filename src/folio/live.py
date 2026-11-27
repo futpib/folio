@@ -4,11 +4,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from ibkr_tws_http.models import (
+    MarketDataType,
+    OptionChainSnapshotRequest,
+    OptionChainsRequest,
+    PortfolioOptionSnapshotRequest,
+)
 
 from .binance import ACCOUNT_TYPES, DAY, endpoint, rows
 from .calls import CallRequest
@@ -18,11 +26,31 @@ from .providers import BOG_ACCOUNTS, WOLT_ORDERS
 AccountMode = Literal["auto", "classic", "portfolio", "portfolio_pro", "portfolio_pro_span"]
 
 
-class LiveReadRequest(BaseModel):
+class OptionFilters(BaseModel):
+    expiration: str | None = Field(default=None, pattern=r"^\d{8}$")
+    exchange: str | None = Field(default=None, min_length=1, max_length=32)
+    currency: str | None = Field(default=None, min_length=3, max_length=8)
+    underlying_con_id: int | None = Field(default=None, ge=1)
+    market_data_type: MarketDataType | None = None
+    strike_min: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    strike_max: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    max_contracts: int | None = Field(default=None, ge=1, le=40)
+    max_concurrency: int | None = Field(default=None, ge=1, le=40)
+    timeout_seconds: float | None = Field(default=None, ge=1, le=120, allow_inf_nan=False)
+
+    @field_validator("expiration")
+    @classmethod
+    def valid_expiration(cls, value):
+        if value is not None:
+            datetime.strptime(value, "%Y%m%d")
+        return value
+
+
+class LiveReadRequest(OptionFilters):
     model_config = ConfigDict(extra="forbid")
     limit: int = Field(default=100, ge=1, le=1000)
     market: Literal["spot", "usdm", "coinm", "portfolio"] | None = None
-    symbol: str | None = Field(default=None, pattern=r"^[A-Z0-9_]{1,40}$")
+    symbol: str | None = Field(default=None, pattern=r"^[A-Z0-9_./ -]{1,40}$")
     since: datetime | None = None
     until: datetime | None = None
     from_id: int | None = Field(default=None, ge=0, le=9223372036854775807)
@@ -82,7 +110,16 @@ def page(result, body, items, *, next_cursor=None, limit=None, **scope):
 async def read_live(connector, connection, resource, spec, *, mode_hint=None):
     if resource not in connection.live_resources:
         raise ValueError("resource is not supported by this connection")
+    option_filters = spec.model_dump(
+        mode="json", include=set(OptionFilters.model_fields), exclude_none=True
+    )
+    if connection.provider == "ibkr":
+        return await ibkr_read(connector, resource, spec, option_filters)
+    if option_filters:
+        raise ValueError("option filters require an IBKR options or option-chains read")
     if connection.provider == "binance":
+        if spec.symbol and not re.fullmatch(r"[A-Z0-9_]{1,40}", spec.symbol):
+            raise ValueError("invalid Binance symbol")
         return await binance_read(connector, connection, resource, spec, mode_hint=mode_hint)
     if any(
         (
@@ -94,18 +131,108 @@ async def read_live(connector, connection, resource, spec, *, mode_hint=None):
         )
     ):
         raise ValueError("market, symbol, from-id, page and account-mode are Binance filters")
-    if connection.provider == "ibkr":
-        if spec.since or spec.until or spec.cursor:
-            raise ValueError("IBKR live snapshots do not support history filters")
-        if spec.limit != 100:
-            raise ValueError("IBKR snapshots do not expose a provider page-size filter")
-        route = {"accounts": "accounts", "balances": "account-summary", "positions": "positions"}[
-            resource
-        ]
-        result = await connector.call(CallRequest(endpoint=f"/v1/{route}"))
-        body = payload(result)
-        return failure(result, body) or page(result, body, body)
     return await browser_read(connector, connection, resource, spec)
+
+
+async def ibkr_read(connector, resource, spec, filters):
+    if (
+        spec.market
+        or spec.from_id is not None
+        or spec.page is not None
+        or spec.account_mode != "auto"
+    ):
+        raise ValueError("market, from-id, page and account-mode are Binance filters")
+    if spec.since or spec.until or spec.cursor:
+        raise ValueError("IBKR live snapshots do not support history filters")
+    if spec.limit != 100:
+        raise ValueError("IBKR snapshots do not expose a provider page-size filter")
+    if spec.symbol and (len(spec.symbol) > 32 or not spec.symbol.strip()):
+        raise ValueError("IBKR symbols must contain 1-32 characters")
+    if resource == "option-chains":
+        return await ibkr_option_chains(connector, spec, filters)
+    if resource == "options":
+        if bool(spec.symbol) != bool(spec.expiration):
+            raise ValueError("chain quotes require both --symbol and --expiration")
+        if spec.symbol:
+            request = OptionChainSnapshotRequest(symbol=spec.symbol, **filters)
+            route, selection = "options/chain-snapshot", "chain"
+        else:
+            request = PortfolioOptionSnapshotRequest(**filters)
+            route, selection = "options/portfolio-snapshot", "portfolio"
+        params = request.model_dump(mode="json", exclude_none=True)
+        result = await connector.call(
+            CallRequest(endpoint=f"/v1/{route}", params=[(k, str(v)) for k, v in params.items()])
+        )
+        body = payload(result)
+        if error := failure(result, body):
+            return error
+        if not isinstance(body, dict) or not isinstance(body.get("quotes"), list):
+            raise SchemaChanged("IBKR option snapshot format changed.")
+        return {
+            **page(result, body, body["quotes"], selection=selection, filters=params),
+            "summary": {key: value for key, value in body.items() if key != "quotes"},
+        }
+    if spec.symbol or filters:
+        raise ValueError("symbol and option filters require options or option-chains")
+    route = {"accounts": "accounts", "balances": "account-summary", "positions": "positions"}[
+        resource
+    ]
+    result = await connector.call(CallRequest(endpoint=f"/v1/{route}"))
+    body = payload(result)
+    return failure(result, body) or page(result, body, body)
+
+
+async def ibkr_option_chains(connector, spec, filters):
+    if not spec.symbol:
+        raise ValueError("option-chains requires --symbol")
+    if filters.keys() - {"underlying_con_id", "exchange", "currency"}:
+        raise ValueError(
+            "quote filters require options; option-chains lists expirations and strikes"
+        )
+    result = await connector.call(
+        CallRequest(endpoint="/v1/contracts/search", params=[("pattern", spec.symbol)])
+    )
+    body = payload(result)
+    if error := failure(result, body, purpose="underlying"):
+        return error
+    try:
+        candidates = {
+            row["contract"]["con_id"]: row["contract"]
+            for row in body
+            if row["contract"]["symbol"] == spec.symbol
+            and row["contract"]["sec_type"] in {"STK", "IND"}
+            and "OPT" in row["derivative_security_types"]
+            and (spec.currency is None or row["contract"]["currency"] == spec.currency.upper())
+            and (
+                spec.underlying_con_id is None
+                or row["contract"]["con_id"] == spec.underlying_con_id
+            )
+        }
+    except (KeyError, TypeError):
+        raise SchemaChanged("IBKR underlying search format changed.") from None
+    if not candidates:
+        raise ValueError(
+            "no exposed optionable underlying matches the requested symbol and filters"
+        )
+    if len(candidates) != 1:
+        raise ValueError("ambiguous underlying; specify --underlying-con-id or --currency")
+    underlying = next(iter(candidates.values()))
+    request = OptionChainsRequest(
+        underlying_symbol=spec.symbol,
+        underlying_con_id=underlying["con_id"],
+        underlying_security_type=underlying["sec_type"],
+        exchange=spec.exchange or "",
+    )
+    result = await connector.call(
+        CallRequest(
+            endpoint="/v1/options/chains",
+            params=[(k, str(v)) for k, v in request.model_dump().items()],
+        )
+    )
+    body = payload(result)
+    return failure(result, body) or page(
+        result, body, body, underlying=underlying, filters={"symbol": spec.symbol, **filters}
+    )
 
 
 async def binance_read(connector, connection, resource, spec, *, mode_hint=None):

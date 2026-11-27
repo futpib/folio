@@ -42,6 +42,20 @@ They fetch one data page and leave pagination, aggregation, joins and lot matchi
 to the caller. Use the [live-read guide](docs/folio.md#single-page-live-reads) to
 define readable Zond history rules. `read` without `--live` reads the stored cache.
 
+IBKR option reads use the same resource interface:
+
+```sh
+uv run folio read ibkr options --live
+uv run folio read ibkr option-chains --live --symbol XXI
+uv run folio read ibkr options --live --symbol XXI --expiration 20280121 \
+  --strike-min 2.5 --strike-max 10 --timeout-seconds 30
+```
+
+The first command quotes held options; the second discovers expirations and
+strikes; the third quotes calls and puts in a selected chain. Responses preserve
+IV source, Greeks, delayed-feed labels, collection times and partial coverage.
+See [IBKR options](docs/folio.md#ibkr-options) for filters and reusable Zond rules.
+
 Binance setup creates an Ed25519 signing key for a fresh installation and prints
 the public key to paste into Binance's **Self-generated** API key form. It saves
 the private key in the ignored `.secrets/` directory and registers it in

@@ -66,6 +66,31 @@ def main():
     )
     read.add_argument("--market", choices=["spot", "usdm", "coinm", "portfolio"])
     read.add_argument("--symbol")
+    options = read.add_argument_group(
+        "IBKR options (requires --live)",
+        "Read 'options' for held quotes, or add --symbol and --expiration for chain quotes. "
+        "Read 'option-chains' with --symbol to list expirations and strikes.",
+    )
+    options.add_argument("--expiration", help="YYYYMMDD; with --symbol, quote an option chain")
+    options.add_argument("--exchange", help="chain exchange (quotes default to SMART)")
+    options.add_argument("--currency", help="underlying currency (chain quotes default to USD)")
+    options.add_argument(
+        "--underlying-con-id", type=int, help="disambiguate option-chains discovery"
+    )
+    options.add_argument(
+        "--market-data-type",
+        choices=["auto", "live", "frozen", "delayed", "delayed-frozen"],
+        help="quote feed (default: auto, including delayed fallback)",
+    )
+    options.add_argument("--strike-min", type=float)
+    options.add_argument("--strike-max", type=float)
+    options.add_argument(
+        "--max-contracts", type=int, help="chain contract limit (1-40; default 40)"
+    )
+    options.add_argument("--max-concurrency", type=int, help="concurrent quotes (1-40; default 10)")
+    options.add_argument(
+        "--timeout-seconds", type=float, help="quote collection window (1-120 seconds)"
+    )
     read.add_argument("--until")
     read.add_argument("--from-id", type=int)
     read.add_argument("--page", type=int)
@@ -183,6 +208,13 @@ def main():
                     raise SystemExit(1)
                 return
             elif args.command == "read":
+                from .live import OptionFilters
+
+                option_filters = {
+                    name: getattr(args, name)
+                    for name in OptionFilters.model_fields
+                    if getattr(args, name) is not None
+                }
                 connection = settings.connection(args.connection)
                 resources = connection.live_resources if args.live else connection.resources
                 if args.resource not in resources:
@@ -206,6 +238,7 @@ def main():
                         page=args.page,
                         cursor=args.cursor,
                         account_mode=args.account_mode,
+                        **option_filters,
                     )
                     response = client.get(
                         f"/v1/connections/{connection.id}/live/{args.resource}",
@@ -237,6 +270,7 @@ def main():
                         args.cursor,
                         args.account_mode != "auto",
                         args.verbose,
+                        bool(option_filters),
                     )
                 ):
                     parser.error("provider filters and --verbose require --live")

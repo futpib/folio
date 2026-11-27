@@ -138,7 +138,8 @@ class Connection:
 
     @property
     def live_resources(self) -> tuple[str, ...]:
-        return (*self.resources, "orders") if self.provider == "binance" else self.resources
+        extra = {"binance": ("orders",), "ibkr": ("options", "option-chains")}
+        return (*self.resources, *extra.get(self.provider, ()))
 
 
 @dataclass(frozen=True)

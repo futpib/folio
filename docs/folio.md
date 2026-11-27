@@ -18,8 +18,10 @@ remain supported.
 
 ## What is available
 
-- **IBKR:** collected accounts, account-summary values, and positions. All existing
-  live contract, quote, option, and historical-bar endpoints remain available.
+- **IBKR:** collected accounts, account-summary values, and positions; live held-option
+  quotes, chain discovery and chain quotes through [`folio read`](#ibkr-options),
+  including IV and Greeks. All existing live contract, quote, option, and historical-bar
+  endpoints remain available.
 - **Binance:** Spot balances and per-symbol trades; USD-M and optional COIN-M
   Futures balances, open positions, trades, and income including funding fees,
   commissions and realized P&L. Uses signed REST API reads with Ed25519, RSA or HMAC credentials
@@ -847,6 +849,70 @@ rule binance-live-orders() {
   run /usr/bin/uv run --no-sync --frozen --directory "$HOME/code/folio" folio read binance orders --live --market usdm --account-mode portfolio --verbose
 }
 ```
+
+## IBKR options
+
+IBKR connections expose two live-only resources through the normal `folio read`
+interface. They appear in `folio connections` under `live_resources`:
+
+```sh
+# Quote held options, including their IV and Greeks:
+uv run folio read ibkr options --live --timeout-seconds 30 --verbose
+# Discover available exchanges, trading classes, expirations and strikes:
+uv run folio read ibkr option-chains --live --symbol XXI
+# Quote calls and puts in an expiry, with a bounded strike range:
+uv run folio read ibkr options --live --symbol XXI --expiration 20280121 \
+  --strike-min 2.5 --strike-max 10 --market-data-type auto --timeout-seconds 30
+```
+
+`options` without `--symbol` or `--expiration` reads the exposed nonzero held
+option positions and quotes those contracts. Supply both flags to quote a chain;
+supplying just one is an error. Chain reads accept `--exchange` (default `SMART`),
+`--currency` (default `USD`), `--strike-min`, `--strike-max` and `--max-contracts`
+(default and maximum 40, counting calls and puts). Larger chains require a
+narrower strike range; they are never silently truncated.
+
+Both quote modes accept `--market-data-type auto|live|frozen|delayed|delayed-frozen`,
+`--max-concurrency` (1-40, default 10), and `--timeout-seconds` (1-120). Omitting the
+timeout uses the existing IBKR collection default, at most ten seconds. `auto`
+is the default feed selection and uses the adapter's delayed-data fallback.
+`--live` requests a fresh provider read; it does not promise a real-time quote.
+
+`items` contains the native quote rows. Each has a contract, attempts, and either
+a `snapshot` or a structured `error`; held-option rows also include the account
+alias, position and average cost. Within a snapshot, `market_data_type` identifies
+the actual feed, `implied_volatility.value` is a decimal (`0.75` means 75%), and
+`implied_volatility.source` distinguishes `market_mid` from IBKR's `model` fallback.
+Bid/ask IV bounds, quality-gate rejection reasons, prices, option computations
+and their Greeks, timestamps, completeness flags and TWS notices are preserved.
+Missing values remain null. As with other live reads, decimal numbers are emitted
+as strings without rounding.
+
+`summary` preserves the batch response metadata: collection times, timeout,
+retries, portfolio coverage, or chain completeness and underlying quote/error.
+`scope.selection` identifies `portfolio` or `chain`; `scope.filters` records the
+effective request. `ok: true` means the request succeeded, not that every quote,
+IV or Greek is present. Inspect each row and the summary for partial results.
+These snapshots have no pagination and do not become stored account records.
+
+`option-chains` discovers an exact optionable underlying by `--symbol` and
+returns chain definitions in `items`. It accepts `--currency` and
+`--underlying-con-id` to disambiguate search results, plus `--exchange` to select
+an exchange (all exposed exchanges by default). It returns the resolved
+underlying in `scope.underlying` and does not request market quotes. Quote-only
+filters, history cursors, page-size filters and raw endpoint parameters are
+rejected. All reads retain the IBKR exposure policy, account aliases, connection
+lock, on-demand Gateway login and request logging.
+
+Reusable Zond access for held-option quotes can now use the native resource:
+
+```text
+rule folio-options(connection: repository-name) {
+  run /usr/bin/uv run --no-sync --frozen --directory "~/code/folio" folio read "${connection}" options --live --timeout-seconds 30 --verbose
+}
+```
+
+After approval, invoke it with `zondctl --host futpib-vm invoke folio-options ibkr`.
 
 ## One-off API calls
 

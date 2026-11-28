@@ -1,0 +1,10 @@
+type symbol = text(pattern='[A-Z][A-Z0-9.-]*', minimum_bytes_inclusive=1, maximum_bytes_exclusive=21)
+type expiration = text(pattern='[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])', minimum_bytes_inclusive=8, maximum_bytes_exclusive=9)
+type strike = text(pattern='(0|[1-9][0-9]{0,5})([.][0-9]{1,6})?', minimum_bytes_inclusive=1, maximum_bytes_exclusive=14)
+type feed = enumeration(values=(auto, live, frozen, delayed, delayed-frozen))
+type concurrency = integer(minimum_inclusive=1, maximum_exclusive=41)
+type timeout = integer(minimum_inclusive=1, maximum_exclusive=121)
+
+rule folio-ibkr-options(symbol: symbol, expiration: expiration, low: strike, high: strike, feed: feed, concurrency: concurrency, timeout: timeout) {
+  run /usr/bin/uv run --no-sync --frozen --directory "~/code/folio" folio read ibkr options --live --symbol "${symbol}" --expiration "${expiration}" --exchange SMART --currency USD --strike-min "${low}" --strike-max "${high}" --max-contracts 40 --market-data-type "${feed}" --max-concurrency "${concurrency}" --timeout-seconds "${timeout}" --verbose
+}

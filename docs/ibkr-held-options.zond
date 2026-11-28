@@ -1,0 +1,7 @@
+type feed = enumeration(values=(auto, live, frozen, delayed, delayed-frozen))
+type concurrency = integer(minimum_inclusive=1, maximum_exclusive=41)
+type timeout = integer(minimum_inclusive=1, maximum_exclusive=121)
+
+rule folio-ibkr-held-options(feed: feed, concurrency: concurrency, timeout: timeout) {
+  run /usr/bin/uv run --no-sync --frozen --directory "~/code/folio" folio read ibkr options --live --market-data-type "${feed}" --max-concurrency "${concurrency}" --timeout-seconds "${timeout}" --verbose
+}

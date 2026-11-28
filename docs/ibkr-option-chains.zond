@@ -1,0 +1,5 @@
+type symbol = text(pattern='[A-Z][A-Z0-9.-]*', minimum_bytes_inclusive=1, maximum_bytes_exclusive=21)
+
+rule folio-ibkr-chains(symbol: symbol) {
+  run /usr/bin/uv run --no-sync --frozen --directory "~/code/folio" folio read ibkr option-chains --live --symbol "${symbol}" --verbose
+}

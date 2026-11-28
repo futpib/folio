@@ -286,5 +286,19 @@ class Api:
             "/papi/v1/um/income",
             "/papi/v1/cm/income",
         }:
-            return httpx.Response(200, json=[income(), income(kind="REALIZED_PNL")])
+            records = [income(), income(kind="REALIZED_PNL")]
+            if path.startswith("/dapi/") or "/cm/" in path:
+                records = [{**r, "symbol": "BTCUSD_PERP"} for r in records]
+            if "startTime" in params:
+                records = [
+                    r
+                    for r in records
+                    if int(params["startTime"]) <= r["time"] <= int(params["endTime"])
+                ]
+            limit, page = int(params.get("limit", 100)), int(params.get("page", 1))
+            return httpx.Response(200, json=records[(page - 1) * limit : page * limit])
+        if path == "/papi/v1/margin/marginInterestHistory":
+            return httpx.Response(200, json={"rows": [], "total": 0})
+        if path == "/papi/v1/portfolio/interest-history":
+            return httpx.Response(200, json=[])
         raise AssertionError("Unexpected Binance endpoint: " + path)

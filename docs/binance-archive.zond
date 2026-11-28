@@ -1,0 +1,6 @@
+type binance-archive-resource = enumeration(values=(trades, income, interest))
+type binance-archive-offset = integer(minimum_inclusive=0, maximum_exclusive=2**63)
+
+rule folio-binance-archive(resource: binance-archive-resource, offset: binance-archive-offset) {
+  run /usr/bin/uv run --no-sync --frozen --directory "~/code/folio" folio read binance "${resource}" --limit 1000 --offset "${offset}"
+}

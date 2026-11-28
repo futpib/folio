@@ -8,6 +8,8 @@ and private Chromium sessions for browser providers. `folio.service` runs all
 provider workers independently. It contacts Zond only for credentials missing
 from `.env.local`; complete local credentials work with Zond stopped or absent.
 
+Binance supports [scheduled history collection and durable archives](docs/binance-archive.md).
+
 Start with the [Folio setup and usage guide](docs/folio.md). BoG and Wolt browser
 connectors are experimental and still need verification with authenticated real
 accounts. Existing IBKR interfaces and exposure policies remain supported.

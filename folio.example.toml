@@ -43,4 +43,6 @@ max_pages = 100
 # spot_symbols = ["BTCUSDT", "ETHUSDT"]
 # usdm_symbols = ["BTCUSDT"]
 # coinm_symbols = []
-# history_days = 7
+# history_days = 90
+# sync_interval_seconds = 900 # 0 for manual sync only.
+# discover_symbols = true

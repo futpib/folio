@@ -100,7 +100,11 @@ def test_income_pages_keep_one_range_and_detect_a_repeated_page(monkeypatch):
     pages = [params for path, params in api.requests if path.endswith("income")]
     assert [p["page"] for p in pages] == ["1", "2"]
     assert len({(p["startTime"], p["endTime"]) for p in pages}) == 1
-    api.failure = None
+    api.failure = lambda request: (
+        httpx.Response(200, json=[income(1), income(2)])
+        if request.url.path.endswith("income")
+        else None
+    )
     with pytest.raises(SchemaChanged, match="did not advance"):
         asyncio.run(connector(api, configured).sync(None))
 
@@ -517,7 +521,14 @@ def test_config_and_api_expose_only_fixed_reads(tmp_path):
         info = client.get("/v1/connections").json()[0]
         assert info["worker"] == "foliod" and info["browser_support"] is None
         assert info["markets"] == ["spot", "usdm"]
-        assert info["resources"] == ["accounts", "balances", "positions", "trades", "income"]
+        assert info["resources"] == [
+            "accounts",
+            "balances",
+            "positions",
+            "trades",
+            "income",
+            "interest",
+        ]
         assert (
             client.post("/v1/connections/binance/sync", json={"api_secret": SECRET}).status_code
             == 422

@@ -61,11 +61,26 @@ def main():
     read.add_argument("--since")
     read.add_argument("--limit", type=int, default=100)
     read.add_argument("--offset", type=int, default=0)
+    read.add_argument("--account", help="select an archived account from 'folio history'")
     read.add_argument(
         "--live", action="store_true", help="fetch a native provider snapshot or history page"
     )
     read.add_argument("--market", choices=["spot", "usdm", "coinm", "portfolio"])
     read.add_argument("--symbol")
+    history = sub.add_parser("history", help="inspect archived accounts and history coverage")
+    history.add_argument("connection")
+    history.add_argument("--account")
+    imported = sub.add_parser("import", help="import Binance history from JSON or CSV")
+    imported.add_argument("connection")
+    imported.add_argument("resource", choices=["trades", "income", "interest"])
+    imported.add_argument("file", type=Path)
+    imported.add_argument("--account", required=True, help="existing archived account identity")
+    imported.add_argument("--market", required=True, choices=["spot", "usdm", "coinm", "portfolio"])
+    imported.add_argument(
+        "--account-mode",
+        required=True,
+        choices=["classic", "portfolio", "portfolio_pro", "portfolio_pro_span"],
+    )
     options = read.add_argument_group(
         "IBKR options (requires --live)",
         "Read 'options' for held quotes, or add --symbol and --expiration for chain quotes. "
@@ -150,6 +165,23 @@ def main():
             print(generate_key(args.type, env_file=args.env_file), end="")
             return
         settings = Settings.load(args.config)
+        if args.command == "import":
+            from .history_import import import_file
+
+            connection = settings.connection(args.connection)
+            if connection.provider != "binance":
+                parser.error("history imports currently support Binance")
+            result = import_file(
+                Store(settings.state_dir),
+                connection.id,
+                args.file,
+                args.resource,
+                args.market,
+                args.account_mode,
+                args.account,
+            )
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return
         if args.command == "login":
             connection = settings.connection(args.connection)
             if connection.provider not in {"bog", "wolt"}:
@@ -173,6 +205,12 @@ def main():
                     time.sleep(1)
             if args.command == "connections":
                 response = client.get("/v1/connections")
+            elif args.command == "history":
+                connection = settings.connection(args.connection)
+                response = client.get(
+                    f"/v1/connections/{connection.id}/history",
+                    params={"account": args.account} if args.account else {},
+                )
             elif args.command == "call":
                 from .calls import CallRequest
 
@@ -223,6 +261,9 @@ def main():
                     parser.error("unsupported resource; see 'folio connections'")
                 if args.live:
                     from .live import LiveReadRequest
+
+                    if args.account:
+                        parser.error("--account selects stored history, not a live account")
 
                     if args.offset:
                         parser.error(
@@ -282,6 +323,7 @@ def main():
                             "since": args.since,
                             "limit": args.limit,
                             "offset": args.offset,
+                            "account": args.account,
                         }.items()
                         if v is not None
                     },

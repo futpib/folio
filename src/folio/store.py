@@ -41,6 +41,9 @@ class Store:
         os.fchmod(fd, 0o600)
         os.close(fd)
         with self.db() as db:
+            from .history import Archive
+
+            Archive.initialize(db)
             db.executescript("""
                 PRAGMA journal_mode=WAL;
                 CREATE TABLE IF NOT EXISTS connections (
@@ -220,6 +223,28 @@ class Store:
             )
             return self.job_value(db.execute("SELECT * FROM jobs WHERE id=?", (ident,)).fetchone())
 
+    def queue_due(self, connection: str, interval: int) -> None:
+        if not interval:
+            return
+        now = time.time()
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            state = db.execute("SELECT * FROM connections WHERE id=?", (connection,)).fetchone()
+            latest = db.execute(
+                "SELECT * FROM jobs WHERE connection=? ORDER BY created DESC LIMIT 1", (connection,)
+            ).fetchone()
+            if state["next_sync"] > now or state["error_code"] == "login_required":
+                return
+            if latest and (
+                latest["state"] in {"queued", "running"}
+                or (latest["finished"] or latest["created"]) + interval > now
+            ):
+                return
+            db.execute(
+                "INSERT INTO jobs(id,connection,state,created) VALUES (?,?,'queued',?)",
+                (str(uuid.uuid4()), connection, now),
+            )
+
     @staticmethod
     def job_value(row):
         return {
@@ -311,9 +336,10 @@ class Store:
             if snapshot.scopes is not None:
                 markets = sorted({scope.market for scope in snapshot.scopes})
                 placeholders = ",".join("?" for _ in markets)
-                # Removed markets cease to be exposed; denied configured markets stay cached.
+                # Removed markets lose current snapshots; historical records remain archived.
                 db.execute(
                     f"DELETE FROM records WHERE connection=? "
+                    f"AND resource IN ('accounts','balances','positions') "
                     f"AND json_extract(data,'$.market') NOT IN ({placeholders})",
                     (job["connection"], *markets),
                 )
@@ -406,7 +432,38 @@ class Store:
                 (time.time() + cooldown, message, code, job["connection"]),
             )
 
-    def read(self, connection: str, resource: str, since: str | None, limit: int, offset: int):
+    def read(
+        self,
+        connection: str,
+        resource: str,
+        since: str | None,
+        limit: int,
+        offset: int,
+        account: str | None = None,
+    ):
+        from .history import Archive
+
+        archived = Archive(self, connection).read(resource, since, limit, offset, account)
+        if archived is not None:
+            with self.db() as db:
+                meta = db.execute(
+                    "SELECT * FROM snapshots WHERE connection=? AND resource=?",
+                    (connection, resource),
+                ).fetchone()
+                scopes = [
+                    dict(r)
+                    for r in db.execute(
+                        "SELECT * FROM snapshot_scopes WHERE connection=? AND resource=? "
+                        "ORDER BY market",
+                        (connection, resource),
+                    )
+                ]
+            is_current = archived["account"] == Archive(self, connection).active()
+            archived["snapshot"] = dict(meta) if meta and is_current else None
+            archived["scopes"] = scopes if is_current else []
+            return archived
+        if account is not None:
+            raise ValueError("--account only selects archived history")
         with self.db() as db:
             meta = db.execute(
                 "SELECT * FROM snapshots WHERE connection=? AND resource=?", (connection, resource)

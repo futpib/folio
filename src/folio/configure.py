@@ -59,6 +59,11 @@ def add_commands(sub):
     for market in ("spot", "usdm", "coinm"):
         setup.add_argument(f"--{market}-symbols", type=csv, help="comma-separated trade symbols")
     setup.add_argument("--history-days", type=int)
+    setup.add_argument(
+        "--sync-interval-seconds",
+        type=int,
+        help="Binance automatic sync interval; 0 disables scheduling",
+    )
     setup.add_argument("--key-type", choices=["auto", "hmac", "ed25519", "rsa"])
     setup.add_argument("--account-mode", choices=BINANCE_ACCOUNT_MODES)
     config = sub.add_parser(
@@ -169,6 +174,7 @@ def candidate(args, path, original, *, interactive):
             "usdm_symbols",
             "coinm_symbols",
             "history_days",
+            "sync_interval_seconds",
             "key_type",
             "account_mode",
         )
@@ -253,7 +259,8 @@ def candidate(args, path, original, *, interactive):
                 if value is not None:
                     options[key] = value
             for key, label, default, convert in (
-                ("history_days", "History lookback in days (1-90)", 7, int),
+                ("history_days", "Initial history lookback in days (1-90)", 90, int),
+                ("sync_interval_seconds", "Automatic sync seconds (0 disables)", 900, int),
                 ("key_type", "Signing key type (auto, ed25519, rsa, hmac)", "auto", str),
                 (
                     "account_mode",
@@ -292,6 +299,7 @@ def candidate(args, path, original, *, interactive):
             "usdm_symbols",
             "coinm_symbols",
             "history_days",
+            "sync_interval_seconds",
             "key_type",
             "account_mode",
             "min_sync_seconds",
@@ -605,7 +613,7 @@ def run(args):
                 getattr(connection.binance, m + "_symbols") for m in connection.binance.markets
             ):
                 print(
-                    "Trade symbols are empty: balances, positions and income work; "
-                    "per-symbol trades are skipped."
+                    "Futures trade symbols are discovered from positions and income. "
+                    "Configure Spot pairs and any older symbols missing from that history."
                 )
             print(f"Next: folio sync {name}")

@@ -229,6 +229,7 @@ def test_interactive_setup_prompts_for_provider_and_history(tmp_path, monkeypatc
             "BTCUSDT,ETHUSDT",
             "BTCUSDT",
             "30",
+            "900",
             "ed25519",
             "portfolio",
             "9888",

@@ -85,13 +85,13 @@ uv run folio setup ibkr --yes --ibkr-config ~/.config/ibkr-tws-http/config.toml
 uv run folio setup --yes --port 9080
 ```
 
-Binance defaults to Spot and USD-M, a seven-day lookback and automatic signing-key
+Binance defaults to Spot and USD-M, a 90-day initial lookback and automatic signing-key
 detection. A fresh setup generates an Ed25519 private key locally, registers its
 path in `.env.local`, and displays the public key for Binance's **Self-generated**
 API key form. Reruns reuse existing signing credentials; `--key-type rsa` selects
 RSA for a fresh setup and `--key-type hmac` skips generation. Missing API credentials
-still go through Zond on sync. Trade symbols start empty: balances, positions and
-Futures income work, but per-symbol trades require your actual symbols. Pass `--spot-symbols ''` (or the
+still go through Zond on sync. Futures symbols are discovered from positions and
+archived income; Spot pairs need configuration or imports. Pass `--spot-symbols ''` (or the
 corresponding Futures option) to clear a list. Disabling a market removes its
 configured trade-symbol list. Other provider and connection settings remain unchanged.
 
@@ -408,7 +408,9 @@ account_mode = "auto"
 markets = ["spot", "usdm"]
 spot_symbols = ["BTCUSDT", "ETHUSDT"]
 usdm_symbols = ["BTCUSDT"]
-history_days = 7
+history_days = 90
+sync_interval_seconds = 900 # 0 disables automatic Binance collection.
+discover_symbols = true
 ```
 
 `usdm` is USD-M Futures. To include COIN-M contracts, add `"coinm"` to `markets`
@@ -591,15 +593,19 @@ run `folio sync CONNECTION` for a fresh attempt. Network failures retain valid
 in-memory keys. The Spot account endpoint is read even for Futures-only connections
 so its UID can bind the snapshot to an account. When that endpoint is denied, a SHA-256
 API-key fingerprint binds the data to the current key. Changing keys without a
-readable UID clears cached data because Folio cannot verify account continuity.
-A successful sync with a different UID replaces the prior account's stored data
-atomically, preventing histories from two accounts from being mixed.
+readable UID switches to an isolated archive because Folio cannot verify account
+continuity. Different accounts have separate history archives; previous archives
+remain accessible through `folio read --account`. Current snapshots are invalidated
+when the account changes.
 
-History covers the configured lookback (`history_days`, 1–90, default 7), subject
+The service uses the [durable Binance archive](binance-archive.md), with scheduled
+collection, resumable pages, symbol discovery, imports and structured coverage.
+The initial lookback (`history_days`, 1–90, default 90) is subject
 to Binance's retention. Select every symbol whose trades you need: Binance's
 trade endpoints require a symbol, including for contracts you already closed.
-An empty symbol list skips that market's trades; it does not discover past trading
-pairs. Futures income covers **all symbols** within the lookback, independent of
+Empty Spot symbol lists require configuration or imported history. Futures symbols
+are also discovered from positions and archived income. Futures income covers
+**all symbols** within the lookback, independent of
 the trade symbol list. There is no order-placement, cancellation, withdrawal,
 transfer or account-setting endpoint.
 
@@ -611,7 +617,8 @@ days. Full windows are subdivided to avoid skipping trades with equal timestamps
 it, or an indivisible millisecond containing a full page, produces
 `complete: false`; increase the limit or narrow the selection. Previously stored
 history is retained. Permission rejections allow a partial sync as described below;
-other API errors discard the entire new snapshot.
+other API errors leave current snapshots unchanged, while successfully archived
+history pages and their continuations survive for the next sync.
 
 ### Partial Binance access
 
@@ -739,18 +746,20 @@ requests using route templates, including live reads outside sync jobs.
 
 Only explicit sync requests contact browser providers. The default minimum
 interval is five minutes; pagination is paced at one page per second. A 429
-pauses subsequent jobs for at least Retry-After (up to a day). Failed jobs are
-not automatically resubmitted. A Folio restart marks an interrupted job failed
+pauses subsequent jobs for at least Retry-After. Binance's scheduler queues a new
+attempt after transient failures; authentication failures require an explicit retry.
+Other providers' failed jobs are not automatically resubmitted. A Folio restart marks an interrupted job failed
 and retains queued jobs. Authentication failures allow a fresh sync immediately
 after correcting credentials. Start a new Folio sync to retry; Zond only handles
 the credential form.
 
-Each successful sync is committed atomically. Account/balance/position snapshots
+Each successful current snapshot is committed atomically. Account/balance/position snapshots
 replace previous current values within successfully read sections. Histories merge
 by provider IDs and retain previously collected records; a truncated page range
 never deletes older history.
-Records and their snapshot metadata are committed together. Failure at any page
-leaves the previous data and freshness untouched. Binance permission denials
+Current records and their snapshot metadata are committed together. Binance history
+pages commit independently with their continuations; failed jobs retain that progress.
+Other providers retain their previous snapshot on failure. Binance permission denials
 produce partial successes and preserve inaccessible sections with their old freshness.
 
 `max_pages` bounds each sync (default 100). `snapshot.complete` means pagination

@@ -59,7 +59,12 @@ ENDPOINTS = {
         "trades": "/dapi/v1/userTrades",
         "income": "/dapi/v1/income",
     },
-    "portfolio": {"account": "/papi/v1/account", "balances": "/papi/v1/balance"},
+    "portfolio": {
+        "account": "/papi/v1/account",
+        "balances": "/papi/v1/balance",
+        "margin_interest": "/papi/v1/margin/marginInterestHistory",
+        "negative_interest": "/papi/v1/portfolio/interest-history",
+    },
     "portfolio_pro": {
         "account": "/sapi/v1/portfolio/account",
         "span_account": "/sapi/v2/portfolio/account",
@@ -347,6 +352,7 @@ def trade_record(market, symbol, row):
                 if key in row
             },
             **({"position_side": text(row["positionSide"])} if "positionSide" in row else {}),
+            "source": row,
         },
         iso(row["time"]),
     )
@@ -364,6 +370,9 @@ def income_record(market, row):
             "amount": decimal(row["income"]),
             "asset": text(row["asset"]),
             "transaction_id": ident(row["tranId"]),
+            "source": row,
+            **({"trade_id": str(row["tradeId"])} if row.get("tradeId") else {}),
+            **({"info": row["info"]} if "info" in row else {}),
         },
         iso(row["time"]),
     )
@@ -371,13 +380,21 @@ def income_record(market, row):
 
 class BinanceConnector:
     def __init__(
-        self, connection: Connection, broker=None, *, transport=None, pace=1.0, env_file=None
+        self,
+        connection: Connection,
+        broker=None,
+        *,
+        transport=None,
+        pace=1.0,
+        env_file=None,
+        archive=None,
     ):
         self.connection, self.broker = connection, broker
         self.options = connection.binance or BinanceSettings()
         self.transport, self.pace = transport, pace
         self.credentials = None
         self.env_file = env_file
+        self.archive = archive
         self.clocks = {}
         self.last_request = 0.0
 
@@ -419,7 +436,7 @@ class BinanceConnector:
                 if 300 <= response.status_code < 400:
                     raise ConnectorError("Binance redirected a request; no redirect was followed.")
                 try:
-                    payload = json.loads(body)
+                    payload = json.loads(body, parse_float=str)
                 except ValueError:
                     raise ConnectorError("Binance returned an unreadable response.") from None
                 code = payload.get("code") if isinstance(payload, dict) else None
@@ -645,6 +662,12 @@ class BinanceConnector:
                 section.refreshed, section.status = True, "complete"
                 result.extend(portfolio_balances(balances, "auto"))
                 break
+        if self.archive is not None:
+            from .history import collect_history
+
+            return await collect_history(
+                self, client, result, scopes, warnings, denials, mode, api_modes, owner, binding
+            )
         budget = self.connection.max_pages
         coverage = []
         for market in self.options.markets:

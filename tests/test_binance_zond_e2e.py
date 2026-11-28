@@ -78,6 +78,7 @@ spot_symbols = ["BTCUSDT"]
 usdm_symbols = ["BTCUSDT"]
 coinm_symbols = ["BTCUSD_PERP"]
 history_days = 1
+sync_interval_seconds = 0
 """)
     zond_config = tmp_path / "zond.toml"
     settings = Settings.load(config)

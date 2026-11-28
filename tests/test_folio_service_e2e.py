@@ -58,6 +58,8 @@ credential_adapter = true
 min_sync_seconds = 1
 [connections.binance.binance]
 key_type = "{key_type}"
+history_days = 1
+sync_interval_seconds = 0
 markets = ["spot", "usdm", "coinm"]
 spot_symbols = ["BTCUSDT"]
 usdm_symbols = ["BTCUSDT"]
@@ -222,7 +224,8 @@ coinm_symbols = ["BTCUSD_PERP"]
             )
             job = json.loads(partial.stdout)
             assert job["state"] == "completed" and job["complete"] is False
-            assert len(job["warnings"]) == 4 and "/fapi/v3/account" in job["warnings"][0]
+            # With unchanged server time, completed history is not requested again.
+            assert len(job["warnings"]) == 2 and "/fapi/v3/account" in job["warnings"][0]
             assert (
                 b"section_skipped" in partial.stderr and b"status=401 code=-2015" in partial.stderr
             )
@@ -232,6 +235,9 @@ coinm_symbols = ["BTCUSD_PERP"]
                 assert [r for r in after["items"] if r["market"] == "usdm"] == [
                     r for r in previous["items"] if r["market"] == "usdm"
                 ]
+                if resource == "trades":
+                    assert after["history"] == previous["history"]
+                    continue
                 old = next(s for s in previous["scopes"] if s["market"] == "usdm")
                 stale = next(s for s in after["scopes"] if s["market"] == "usdm")
                 assert stale["synced"] == old["synced"] and stale["status"] == "denied"
@@ -268,7 +274,10 @@ coinm_symbols = ["BTCUSD_PERP"]
                 assert ("account_mode=" + mode).encode() in migrated.stderr
                 holdings = read("positions")["items"]
                 assert len(holdings) == 4 and {p["account_mode"] for p in holdings} == {mode}
-                assert len(read("trades")["items"]) == 3
+                trades = read("trades")["items"]
+                # Both source ledgers survive a mode switch; Spot is shared.
+                assert len(trades) == 5
+                assert len({r["archive_id"] for r in trades}) == 5
                 history = subprocess.run(
                     [
                         *cli,
@@ -289,7 +298,7 @@ coinm_symbols = ["BTCUSD_PERP"]
                 assert json.loads(history.stdout)["scope"]["account_mode"] == mode
                 assert history.stderr.count(b"request_started") == 1
                 assert len(json.loads(history.stdout)["items"]) == 1
-                assert len(read("income")["items"]) == 4
+                assert len(read("income")["items"]) == 8
                 unified = next(p for p in read("balances")["items"] if p["market"] == "portfolio")
                 assert unified["balance_scope"] == "unified"
                 assert unified["totalWalletBalance"] == "126.724692060001"

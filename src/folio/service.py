@@ -16,6 +16,7 @@ from .broker import ServiceBroker
 from .browser import BrowserConnector
 from .calls import CallRequest, CallResult
 from .config import Connection, Settings
+from .history import Archive
 from .ibkr import IbkrConnector
 from .live import LiveReadRequest, read_live
 from .models import ConnectorError, SyncRequest
@@ -38,6 +39,8 @@ async def worker(store: Store, connection: Connection, connector, broker=None, *
         while True:
             job = store.claim(connection.id)
             if job is None:
+                if isinstance(connector, BinanceConnector) and connector.archive is not None:
+                    store.queue_due(connection.id, connector.options.sync_interval_seconds)
                 await asyncio.sleep(0.25)
                 continue
             async with lock:
@@ -105,7 +108,7 @@ def create_app(settings: Settings, *, connectors=None) -> FastAPI:
             c.id: (
                 IbkrConnector(c, settings=settings)
                 if c.provider == "ibkr"
-                else BinanceConnector(c, brokers.get(c.id))
+                else BinanceConnector(c, brokers.get(c.id), archive=Archive(store, c.id))
                 if c.provider == "binance"
                 else BrowserConnector(settings, c, brokers.get(c.id))
             )
@@ -182,6 +185,8 @@ def create_app(settings: Settings, *, connectors=None) -> FastAPI:
                         "markets": c.binance.markets,
                         "account_mode": c.binance.account_mode,
                         "history_days": c.binance.history_days,
+                        "sync_interval_seconds": c.binance.sync_interval_seconds,
+                        "discover_symbols": c.binance.discover_symbols,
                         "trade_symbols": {
                             m: getattr(c.binance, f"{m}_symbols") for m in c.binance.markets
                         },
@@ -200,6 +205,15 @@ def create_app(settings: Settings, *, connectors=None) -> FastAPI:
     async def sync(name: str, request: SyncRequest):
         connection(name)
         return store.queue(name, None)
+
+    @app.get("/v1/connections/{name}/history")
+    async def history(name: str, account: str | None = None):
+        if connection(name).provider != "binance":
+            raise HTTPException(400, "history archives currently support Binance")
+        try:
+            return Archive(store, name).status(account)
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
 
     @app.post("/v1/connections/{name}/call")
     async def call(name: str, spec: CallRequest, request: Request):
@@ -325,10 +339,14 @@ def create_app(settings: Settings, *, connectors=None) -> FastAPI:
         since: datetime | None = None,
         limit: Annotated[int, Query(ge=1, le=1000)] = 100,
         offset: Annotated[int, Query(ge=0)] = 0,
+        account: str | None = None,
     ):
         if resource not in connection(name).resources:
             raise HTTPException(404, "resource is not supported by this connection")
-        return store.read(name, resource, utc(since), limit, offset)
+        try:
+            return store.read(name, resource, utc(since), limit, offset, account)
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
 
     first_ibkr = None
     for name, connector in connectors.items():

@@ -13,7 +13,7 @@ RESOURCES = {
     "ibkr": ("accounts", "balances", "positions"),
     "bog": ("accounts", "balances", "transactions"),
     "wolt": ("orders",),
-    "binance": ("accounts", "balances", "positions", "trades", "income"),
+    "binance": ("accounts", "balances", "positions", "trades", "income", "interest"),
 }
 BINANCE_ACCOUNT_MODES = ("auto", "classic", "portfolio", "portfolio_pro", "portfolio_pro_span")
 
@@ -55,9 +55,11 @@ class BinanceSettings:
     spot_symbols: tuple[str, ...] = ()
     usdm_symbols: tuple[str, ...] = ()
     coinm_symbols: tuple[str, ...] = ()
-    history_days: int = 7
+    history_days: int = 90
     key_type: str = "auto"
     account_mode: str = "auto"
+    sync_interval_seconds: int = 900
+    discover_symbols: bool = True
 
     @classmethod
     def load(cls, data):
@@ -69,6 +71,8 @@ class BinanceSettings:
             "history_days",
             "key_type",
             "account_mode",
+            "sync_interval_seconds",
+            "discover_symbols",
         }:
             raise ConfigError("unknown Binance settings")
         markets = data.get("markets", ["spot", "usdm"])
@@ -95,7 +99,7 @@ class BinanceSettings:
             ):
                 raise ConfigError(f"binance.{key} needs unique symbols for an enabled market")
             symbols[key] = tuple(values)
-        days = data.get("history_days", 7)
+        days = data.get("history_days", 90)
         if type(days) is not int or not 1 <= days <= 90:
             raise ConfigError("binance.history_days must be between 1 and 90")
         key_type = data.get("key_type", "auto")
@@ -104,11 +108,19 @@ class BinanceSettings:
         mode = data.get("account_mode", "auto")
         if mode not in BINANCE_ACCOUNT_MODES:
             raise ConfigError("binance.account_mode must be " + ", ".join(BINANCE_ACCOUNT_MODES))
+        interval = data.get("sync_interval_seconds", 900)
+        if type(interval) is not int or (interval != 0 and not 60 <= interval <= 86400):
+            raise ConfigError("binance.sync_interval_seconds must be 0 or between 60 and 86400")
+        discover = data.get("discover_symbols", True)
+        if type(discover) is not bool:
+            raise ConfigError("binance.discover_symbols must be a boolean")
         return cls(
             markets=tuple(markets),
             history_days=days,
             key_type=key_type,
             account_mode=mode,
+            sync_interval_seconds=interval,
+            discover_symbols=discover,
             **symbols,
         )
 
@@ -139,7 +151,7 @@ class Connection:
     @property
     def live_resources(self) -> tuple[str, ...]:
         extra = {"binance": ("orders",), "ibkr": ("options", "option-chains")}
-        return (*self.resources, *extra.get(self.provider, ()))
+        return (*(r for r in self.resources if r != "interest"), *extra.get(self.provider, ()))
 
 
 @dataclass(frozen=True)

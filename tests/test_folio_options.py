@@ -109,6 +109,55 @@ def test_empty_held_options_respect_account_exposure(tmp_path):
         assert result["summary"]["position_count"] == 0
 
 
+def test_volatility_history_returns_both_labeled_series_through_normal_live_read(tmp_path):
+    app = service(tmp_path)
+    with TestClient(app) as client:
+        caps = client.get("/v1/connections").json()[0]
+        assert "volatility-history" in caps["live_resources"]
+        assert "volatility-history" not in caps["resources"]
+        assert client.get("/v1/connections/broker/records/volatility-history").status_code == 404
+        result = client.get(
+            "/v1/connections/broker/live/volatility-history",
+            params={"symbol": "XXI", "duration": "6 M", "until": "2026-08-26T04:00:00+04:00"},
+        ).json()
+        assert result["ok"] and result["resource"] == "volatility-history"
+        implied, realized = result["items"]
+        assert implied["data_type"] == "OPTION_IMPLIED_VOLATILITY"
+        assert implied["name"] == "ib_30_day_at_market_implied_volatility"
+        assert realized["data_type"] == "HISTORICAL_VOLATILITY"
+        assert realized["name"] == "ib_30_day_historical_volatility"
+        for series in result["items"]:
+            assert series["window_calendar_days"] == 30 and series["units"] == "decimal"
+            assert len(series["bars"]) == 5 and series["bars"][0]["time"] == "20260801"
+        assert implied["bars"][-1]["close"] == "0.69"
+        assert realized["bars"][-1]["close"] == "0.5"
+        assert result["summary"]["duration"] == "6 M"
+        assert result["summary"]["end"] == "2026-08-26T00:00:00Z"
+        assert result["summary"]["bar_size"] == "1 day"
+        assert result["summary"]["regular_trading_hours_only"]
+        assert result["next_cursor"] is None and result["page_full"] is None
+        assert any(
+            row["fields"].get("endpoint", "").endswith("/v1/volatility/history")
+            for row in result["logs"]
+        )
+        with app.state.store.db() as db:
+            for table in ("jobs", "records", "snapshots"):
+                assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(
+    "exposure",
+    [{"features": frozenset({"positions"})}, {"allowed_symbols": frozenset({"AAPL"})}],
+)
+def test_volatility_history_preserves_exposure_denials(tmp_path, exposure):
+    with TestClient(service(tmp_path, exposure=exposure)) as client:
+        result = client.get(
+            "/v1/connections/broker/live/volatility-history", params={"symbol": "XXI"}
+        ).json()
+        assert not result["ok"] and result["status"] == 403
+        assert result["items"] == [] and result["error"]["detail"]
+
+
 class Replies:
     def __init__(self, replies=()):
         self.replies = iter(replies)
@@ -146,6 +195,20 @@ class Replies:
         ("binance", "positions", {"market": "usdm", "market_data_type": "auto"}),
         ("binance", "positions", {"market": "usdm", "symbol": "BRK B"}),
         ("wolt", "orders", {"expiration": "20280121"}),
+        ("ibkr", "volatility-history", {}),
+        ("ibkr", "volatility-history", {"symbol": "XXI", "duration": "0 M"}),
+        ("ibkr", "volatility-history", {"symbol": "XXI", "duration": "-6 M"}),
+        ("ibkr", "volatility-history", {"symbol": "XXI", "duration": "1 S"}),
+        ("ibkr", "volatility-history", {"symbol": "XXI", "since": "2026-08-01"}),
+        ("ibkr", "volatility-history", {"symbol": "XXI", "cursor": "next"}),
+        ("ibkr", "volatility-history", {"symbol": "XXI", "expiration": "20280121"}),
+        ("ibkr", "volatility-history", {"symbol": "XXI", "market_data_type": "delayed"}),
+        ("ibkr", "volatility-history", {"symbol": "XXI", "market": "usdm"}),
+        ("ibkr", "volatility-history", {"symbol": "XXI", "limit": 5}),
+        ("ibkr", "options", {"duration": "6 M"}),
+        ("ibkr", "positions", {"duration": "6 M"}),
+        ("binance", "positions", {"market": "usdm", "duration": "6 M"}),
+        ("wolt", "orders", {"duration": "6 M"}),
     ],
 )
 def test_options_reject_inapplicable_or_unbounded_filters_before_provider_calls(
@@ -159,6 +222,27 @@ def test_options_reject_inapplicable_or_unbounded_filters_before_provider_calls(
         response = client.get(f"/v1/connections/test/live/{resource}", params=params)
         assert response.status_code in {400, 422}, response.text
         assert connector.calls == []
+
+
+def test_volatility_history_uses_contract_filters_and_preserves_broker_errors(tmp_path):
+    error = {"detail": "No historical data subscription", "code": 162}
+    connector = Replies([CallResult(502, json.dumps(error))])
+    app = create_app(
+        Settings(tmp_path, (Connection("test", "ibkr"),)), connectors={"test": connector}
+    )
+    with TestClient(app) as client:
+        result = client.get(
+            "/v1/connections/test/live/volatility-history",
+            params={"symbol": "XXI", "underlying_con_id": 123, "exchange": "NASDAQ"},
+        ).json()
+    assert not result["ok"] and result["status"] == 502
+    assert result["error"] == error and result["items"] == []
+    (request,) = connector.calls
+    assert request.endpoint == "/v1/volatility/history" and request.method == "POST"
+    body = json.loads(request.body)
+    assert body["contract"]["con_id"] == 123 and body["contract"]["exchange"] == "NASDAQ"
+    assert body["contract"]["currency"] == "USD" and body["contract"]["sec_type"] == "STK"
+    assert body["duration"] == "1 M" and body["end"] is None
 
 
 def test_partial_quotes_and_batch_metadata_are_not_discarded(tmp_path):

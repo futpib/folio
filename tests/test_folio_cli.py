@@ -244,11 +244,32 @@ ibkr_config = "ibkr.toml"
             )
             assert len(chain["items"]) == 4 and chain["scope"]["selection"] == "chain"
             assert chain["summary"]["requested_market_data_type"] == "delayed"
+            history, stderr = read(
+                "volatility-history",
+                "--live",
+                "--symbol",
+                "XXI",
+                "--duration",
+                "6 M",
+                "--until",
+                "2026-08-26",
+                "--verbose",
+            )
+            assert history["ok"] and history["resource"] == "volatility-history"
+            assert len(history["items"]) == 2
+            assert history["items"][0]["data_type"] == "OPTION_IMPLIED_VOLATILITY"
+            assert history["items"][1]["data_type"] == "HISTORICAL_VOLATILITY"
+            assert history["summary"]["duration"] == "6 M"
+            assert history["summary"]["end"] == "2026-08-26T00:00:00Z"
+            assert b"/v1/volatility/history" in stderr
             for args, error in [
                 (["options"], b"requires --live"),
                 (["positions", "--market-data-type", "auto"], b"require --live"),
                 (["options", "--live", "--symbol", "XXI"], b"both --symbol and --expiration"),
                 (["options", "--live", "--max-concurrency", "100"], b"less than or equal to 40"),
+                (["volatility-history", "--symbol", "XXI"], b"requires --live"),
+                (["volatility-history", "--live"], b"requires --symbol"),
+                (["positions", "--duration", "6 M"], b"require --live"),
             ]:
                 invalid = subprocess.run(
                     [*command, "read", "ibkr", *args], capture_output=True, timeout=10

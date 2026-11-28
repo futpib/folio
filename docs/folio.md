@@ -936,6 +936,36 @@ rule folio-options(connection: repository-name) {
 
 After approval, invoke it with `zondctl --host futpib-vm invoke folio-options ibkr`.
 
+## IBKR volatility history
+
+`volatility-history` reads daily IBKR 30-day at-market IV and 30-day realized
+volatility for a stock or ETF. It appears under `live_resources` in
+`folio connections` and uses the same exposure policy, login and logging as
+other IBKR reads.
+
+```sh
+uv run folio read ibkr volatility-history --live --symbol MSTR --duration '6 M'
+uv run folio read ibkr volatility-history --live --symbol XXI \
+  --duration '1 M' --until 2026-08-27 --verbose
+```
+
+`--symbol` is required. `--duration` defaults to `1 M` and accepts a positive
+integer followed by `D`, `W`, `M` or `Y`. `--until` defaults to now; date-only and
+timezone-free values use UTC. Bars are daily, during regular trading hours.
+`--exchange` and `--currency` default to `SMART` and `USD`; use
+`--underlying-con-id` to disambiguate a stock. Quote-feed flags, `--since`,
+cursors and page-size filters do not apply.
+
+`items` contains two named series, each retaining its IBKR data type, 30-day
+window, decimal units and OHLC bars (`0.75` means 75%). `summary` contains the
+contract and history window; `scope.filters` records the effective request.
+These are underlying volatility series, not historical IV for an individual
+option. Reads are not saved as account records, and broker errors are preserved.
+
+The [reusable Zond rule](ibkr-volatility-history.zond) takes only a symbol and
+lookback, for example `zondctl --host futpib-vm invoke folio-ibkr-volatility-history
+MSTR '6 M'`.
+
 ## One-off API calls
 
 `folio call CONNECTION ENDPOINT` runs one requested live call through the adapter.

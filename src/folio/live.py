@@ -12,10 +12,12 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ibkr_tws_http.models import (
+    ContractSpec,
     MarketDataType,
     OptionChainSnapshotRequest,
     OptionChainsRequest,
     PortfolioOptionSnapshotRequest,
+    VolatilityHistoryRequest,
 )
 
 from .binance import ACCOUNT_TYPES, DAY, endpoint, rows
@@ -57,6 +59,7 @@ class LiveReadRequest(OptionFilters):
     page: int | None = Field(default=None, ge=1)
     cursor: str | None = Field(default=None, max_length=4096)
     account_mode: AccountMode = "auto"
+    duration: str | None = Field(default=None, pattern=r"^[1-9][0-9]* [DWMY]$", max_length=32)
 
     @model_validator(mode="after")
     def validate_range(self):
@@ -115,6 +118,8 @@ async def read_live(connector, connection, resource, spec, *, mode_hint=None):
     )
     if connection.provider == "ibkr":
         return await ibkr_read(connector, resource, spec, option_filters)
+    if spec.duration is not None:
+        raise ValueError("--duration requires an IBKR volatility-history read")
     if option_filters:
         raise ValueError("option filters require an IBKR options or option-chains read")
     if connection.provider == "binance":
@@ -142,12 +147,16 @@ async def ibkr_read(connector, resource, spec, filters):
         or spec.account_mode != "auto"
     ):
         raise ValueError("market, from-id, page and account-mode are Binance filters")
-    if spec.since or spec.until or spec.cursor:
-        raise ValueError("IBKR live snapshots do not support history filters")
     if spec.limit != 100:
-        raise ValueError("IBKR snapshots do not expose a provider page-size filter")
+        raise ValueError("IBKR reads do not expose a provider page-size filter")
     if spec.symbol and (len(spec.symbol) > 32 or not spec.symbol.strip()):
         raise ValueError("IBKR symbols must contain 1-32 characters")
+    if resource == "volatility-history":
+        return await ibkr_volatility_history(connector, spec, filters)
+    if spec.duration is not None:
+        raise ValueError("--duration requires an IBKR volatility-history read")
+    if spec.since or spec.until or spec.cursor:
+        raise ValueError("IBKR live snapshots do not support history filters")
     if resource == "option-chains":
         return await ibkr_option_chains(connector, spec, filters)
     if resource == "options":
@@ -180,6 +189,48 @@ async def ibkr_read(connector, resource, spec, filters):
     result = await connector.call(CallRequest(endpoint=f"/v1/{route}"))
     body = payload(result)
     return failure(result, body) or page(result, body, body)
+
+
+async def ibkr_volatility_history(connector, spec, filters):
+    if not spec.symbol:
+        raise ValueError("volatility-history requires --symbol")
+    if spec.since or spec.cursor:
+        raise ValueError("volatility-history uses --duration and --until, not --since or --cursor")
+    if filters.keys() - {"underlying_con_id", "exchange", "currency"}:
+        raise ValueError("volatility-history does not accept option quote filters")
+    request = VolatilityHistoryRequest(
+        contract=ContractSpec(
+            symbol=spec.symbol,
+            con_id=spec.underlying_con_id,
+            exchange=spec.exchange or "SMART",
+            currency=spec.currency or "USD",
+        ),
+        duration=spec.duration or "1 M",
+        end=spec.until,
+    )
+    result = await connector.call(
+        CallRequest(
+            endpoint="/v1/volatility/history", method="POST", body=request.model_dump_json()
+        )
+    )
+    body = payload(result)
+    if error := failure(result, body):
+        return error
+    keys = ("implied_volatility", "historical_volatility")
+    if not isinstance(body, dict) or any(
+        not isinstance(body.get(key), dict) or not isinstance(body[key].get("bars"), list)
+        for key in keys
+    ):
+        raise SchemaChanged("IBKR volatility history format changed.")
+    return {
+        **page(
+            result,
+            body,
+            [body[key] for key in keys],
+            filters=request.model_dump(mode="json", exclude_none=True),
+        ),
+        "summary": {key: value for key, value in body.items() if key not in keys},
+    }
 
 
 async def ibkr_option_chains(connector, spec, filters):

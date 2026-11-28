@@ -57,6 +57,8 @@ The first command quotes held options; the second discovers expirations and
 strikes; the third quotes calls and puts in a selected chain. Responses preserve
 IV source, Greeks, delayed-feed labels, collection times and partial coverage.
 See [IBKR options](docs/folio.md#ibkr-options) for filters and reusable Zond rules.
+Use `folio read ibkr volatility-history --live --symbol MSTR --duration '6 M'`
+for [daily IV and realized-volatility history](docs/folio.md#ibkr-volatility-history).
 
 Binance setup creates an Ed25519 signing key for a fresh installation and prints
 the public key to paste into Binance's **Self-generated** API key form. It saves

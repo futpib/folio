@@ -87,10 +87,15 @@ def main():
         "Read 'option-chains' with --symbol to list expirations and strikes.",
     )
     options.add_argument("--expiration", help="YYYYMMDD; with --symbol, quote an option chain")
-    options.add_argument("--exchange", help="chain exchange (quotes default to SMART)")
-    options.add_argument("--currency", help="underlying currency (chain quotes default to USD)")
-    options.add_argument(
-        "--underlying-con-id", type=int, help="disambiguate option-chains discovery"
+    underlyings = read.add_argument_group("IBKR underlyings (requires --live)")
+    underlyings.add_argument(
+        "--exchange", help="exchange (quotes and volatility history default to SMART)"
+    )
+    underlyings.add_argument(
+        "--currency", help="currency (quotes and volatility history default to USD)"
+    )
+    underlyings.add_argument(
+        "--underlying-con-id", type=int, help="disambiguate option-chains or volatility-history"
     )
     options.add_argument(
         "--market-data-type",
@@ -105,6 +110,14 @@ def main():
     options.add_argument("--max-concurrency", type=int, help="concurrent quotes (1-40; default 10)")
     options.add_argument(
         "--timeout-seconds", type=float, help="quote collection window (1-120 seconds)"
+    )
+    volatility = read.add_argument_group(
+        "IBKR volatility history (requires --live)",
+        "Read 'volatility-history' with --symbol for daily 30-day IV and realized volatility. "
+        "Use --until to end the history at an earlier date.",
+    )
+    volatility.add_argument(
+        "--duration", help="history lookback, e.g. '6 M'; positive D/W/M/Y (default: '1 M')"
     )
     read.add_argument("--until")
     read.add_argument("--from-id", type=int)
@@ -279,6 +292,7 @@ def main():
                         page=args.page,
                         cursor=args.cursor,
                         account_mode=args.account_mode,
+                        duration=args.duration,
                         **option_filters,
                     )
                     response = client.get(
@@ -311,6 +325,7 @@ def main():
                         args.cursor,
                         args.account_mode != "auto",
                         args.verbose,
+                        args.duration,
                         bool(option_filters),
                     )
                 ):

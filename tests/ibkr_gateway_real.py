@@ -6,9 +6,12 @@ import fcntl
 import importlib.util
 import json
 import os
+import pty
+import select
 import socket
 import subprocess
 import sys
+import termios
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -26,6 +29,74 @@ from folio.service import create_app
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "adapters/ibgateway/test/monkeypatch.py"
+
+
+class ReviewTerminal:
+    """Drive the real review CLI through a controlling terminal, including hidden input."""
+
+    def __init__(self, executable, runtime, base):
+        self.base = base
+        self.buffer = b""
+        self.shown = b""
+        self.master, slave = pty.openpty()
+        try:
+            self.process = subprocess.Popen(
+                [str(executable), "--runtime-dir", str(runtime), "review"],
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                start_new_session=True,
+                preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
+            )
+        finally:
+            os.close(slave)
+
+    def read_until(self, text):
+        marker = text.encode()
+        deadline = time.monotonic() + 30
+        while marker not in self.buffer:
+            assert self.process.poll() is None, self.shown.decode(errors="replace")
+            assert time.monotonic() < deadline, self.shown.decode(errors="replace")
+            if select.select([self.master], [], [], 0.1)[0]:
+                data = os.read(self.master, 65536)
+                self.buffer += data
+                self.shown += data
+        end = self.buffer.index(marker) + len(marker)
+        result, self.buffer = self.buffer[:end], self.buffer[end:]
+        return result.decode()
+
+    def answer(self, form, values):
+        shown = self.read_until("quit [q]: ")
+        assert form["prompt"].replace("\n", "\r\n") in shown
+        os.write(self.master, b"a\n")
+        for field in form["fields"]:
+            value = values.get(field["id"], "")
+            if choices := field.get("choices"):
+                selected = field.get("selected_index")
+                suffix = (
+                    f" (Enter keeps {selected + 1})"
+                    if selected is not None
+                    else " (Enter skips)"
+                    if not field.get("required", True)
+                    else ""
+                )
+                self.read_until(f"Choose 1-{len(choices)}{suffix}: ")
+                value = str(choices.index(value) + 1) if value else "0"
+            else:
+                self.read_until(field["label"] + " (input hidden): ")
+            wait(lambda: not termios.tcgetattr(self.master)[3] & termios.ECHO, self.base)
+            os.write(self.master, (value + "\n").encode())
+        self.read_until("credential_answered")
+
+    def close(self):
+        self.process.terminate()
+        try:
+            self.process.wait(timeout=5)
+        finally:
+            if self.process.poll() is None:
+                self.process.kill()
+                self.process.wait(timeout=5)
+            os.close(self.master)
 
 
 def wait(predicate, base):
@@ -161,6 +232,8 @@ reconnect_delay_seconds = 0.2
 
             stack.callback(stop_daemon)
             wait(lambda: (base / "run/credential.sock").exists(), base)
+            review = ReviewTerminal(Path(sys.argv[5]).with_name("zondctl"), base / "run", base)
+            stack.callback(review.close)
         client = stack.enter_context(
             TestClient(create_app(settings, connectors={"ibkr": connector}))
         )
@@ -171,19 +244,67 @@ reconnect_delay_seconds = 0.2
         if interactive:
             form = wait(pending, base)[0]
             assert [field["id"] for field in form["fields"]] == ["password"]
-            answer(form, {"password": "test-gateway-password"})
+            review.answer(form, {"password": "test-gateway-password"})
             wait(lambda: (base / "error-dismissed").exists(), base)
             form = wait(pending, base)[0]
             assert [field["id"] for field in form["fields"]] == ["username", "password"]
             assert "IBKR rejected" in form["prompt"]
+            assert "Passwords are case sensitive" in form["prompt"]
+            assert "Previous Gateway message" in form["prompt"]
+            assert "Answers are not saved to .env.local" in form["prompt"]
             assert not (base / "submitted").exists(), "rejected credentials were resubmitted"
             # A second rejection must also request a fresh answer, without restarting Gateway.
             (base / "reject-credentials").touch()
-            answer(form, {"username": "test-user", "password": "test-gateway-password"})
+            review.answer(form, {"username": "test-user", "password": "test-gateway-password"})
             form = wait(pending, base)[0]
             assert [field["id"] for field in form["fields"]] == ["username", "password"]
             assert "IBKR rejected" in form["prompt"]
-            answer(form, {"username": "test-user", "password": "test-gateway-password"})
+            for title, detail, guidance in [
+                (
+                    "Authentication failed",
+                    "The security code expired. Request a new code.",
+                    "Sign-in did not complete",
+                ),
+                (
+                    "Login failed",
+                    "Too many failed login attempts. Please wait before retrying.",
+                    "before retrying",
+                ),
+                (
+                    "Login failed",
+                    "You have been locked out. Contact Customer Service.",
+                    "account-recovery",
+                ),
+                (
+                    "Login failed",
+                    "Your password has expired and must be reset.",
+                    "Reset the expired password",
+                ),
+                (
+                    "Connection to server failed",
+                    "Check connectivity before trying again.",
+                    "Sign-in did not complete",
+                ),
+            ]:
+                (base / "reject-authentication").write_text(title + "\n" + detail)
+                review.answer(form, {"username": "test-user", "password": "test-gateway-password"})
+                form = wait(pending, base)[0]
+                assert detail in form["prompt"] and guidance in form["prompt"]
+                review.answer(form, {"auth_action": action(form, "OK")})
+                form = wait(pending, base)[0]
+                assert [field["id"] for field in form["fields"]] == ["username", "password"]
+                assert "Gateway returned to login" in form["prompt"]
+                assert (
+                    detail in form["prompt"] and "IBKR rejected the username" not in form["prompt"]
+                )
+                assert not (base / "submitted").exists(), "retry must require another review"
+            (base / "cancel-authentication").touch()
+            review.answer(form, {"username": "test-user", "password": "test-gateway-password"})
+            form = wait(pending, base)[0]
+            review.answer(form, {"auth_action": action(form, "Cancel")})
+            form = wait(pending, base)[0]
+            assert "Gateway returned to login" in form["prompt"]
+            review.answer(form, {"username": "test-user", "password": "test-gateway-password"})
         wait(lambda: (base / "submitted").exists(), base)
         assert not future.done(), "API became ready before simulated mobile approval"
 
@@ -310,11 +431,18 @@ reconnect_delay_seconds = 0.2
         assert "246810" not in logs
         assert "Remember this choice" not in logs
         if interactive:
+            assert b"test-gateway-password" not in review.shown and b"test-user" not in review.shown
             audit = json.dumps(request({"method": "actions", "limit": 100}))
             assert "654321" not in audit and "test-gateway-password" not in audit
             assert "246810" not in audit
             assert "sign out" not in audit
             assert "Remember this choice" not in audit
+            for private in (
+                "Previous Gateway message",
+                "security code expired",
+                "Contact Customer Service",
+            ):
+                assert private not in audit and private not in logs
         assert client.portal.call(gateway._connected_client) is connected
         assert len(launches) == 1
         group = launches[0].process.pid

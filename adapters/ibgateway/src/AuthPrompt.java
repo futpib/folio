@@ -25,7 +25,7 @@ final class AuthPrompt {
     private final List<Action> actions = new ArrayList<>();
     private final List<Component> identity;
     private final Action codeSubmit;
-    private final String message;
+    final String message;
     private String issue = "none";
 
     private record Action(Component control, String label, String href) {
@@ -128,7 +128,7 @@ final class AuthPrompt {
                     try {
                         String name = plain(doc.getText(link.getStartOffset(), link.getEndOffset() - link.getStartOffset()));
                         if (!name.isEmpty() && !name.equalsIgnoreCase("Help"))
-                            actions.add(new Action(pane, name, href.toString()));
+                            actions.add(new Action(pane, linkLabel(name, href.toString()), href.toString()));
                     } catch (javax.swing.text.BadLocationException ignored) { issue = "unreadable_text"; }
                 }
             }
@@ -137,15 +137,18 @@ final class AuthPrompt {
         message = plain(String.join(" ", text.stream().filter(value ->
             !value.equalsIgnoreCase("IBKR Gateway") && !value.equalsIgnoreCase("IB Gateway")).toList()));
         codeSubmit = mobileCodeSubmission(text);
-        String prompt = (codeSubmit != null
+        String guidance = codeSubmit != null
             ? "Enter the code from your mobile authenticator. Submitting this form sends the code to IBKR. "
-                + "Reject the form to cancel sign-in.\n\n"
-            : "IB Gateway is asking for input. Choose the action to perform in Gateway. "
-            + "If it is waiting for IBKR Mobile, approve in that app; this form will close when Gateway continues. "
-            + "Leave response fields empty when choosing Cancel or changing authentication method. "
-            + (selections.isEmpty() && checkboxes.isEmpty() ? ""
-                : "Changing an option will show the updated dialog before continuing. ") + "\n\n")
-            + String.join("\n", text);
+                + "Reject the form to stop this sign-in attempt."
+            : failureGuidance();
+        if (guidance.isEmpty()) guidance = "Choose the action to perform in Gateway. "
+            + "If Gateway is waiting for IBKR Mobile, approve in that app; this form closes when Gateway continues.";
+        if (codeSubmit == null && !inputs.isEmpty()) guidance +=
+            " Leave response fields empty when choosing Cancel or changing authentication method.";
+        if (!selections.isEmpty() || !checkboxes.isEmpty()) guidance +=
+            " Changing an option shows the updated dialog before continuing.";
+        String prompt = String.join("\n", text.stream().filter(value -> !value.isEmpty()).toList())
+            + "\n\n" + guidance;
         request = JSON.createObjectNode().put("method", "challenge").put("prompt", prompt);
         request.putObject("context").put("step", "gateway_dialog");
         var fields = request.putArray("fields");
@@ -197,6 +200,52 @@ final class AuthPrompt {
     String issue() { return issue; }
     boolean supported() { return issue.equals("none"); }
     boolean actionable() { return supported() && !actions.isEmpty(); }
+
+    private static String linkLabel(String label, String href) {
+        // Gateway uses identical "here" labels for different recovery routes.
+        return switch (href) {
+            case "#pass_reset" -> "Retrieve username or reset password";
+            case "#account_status" -> "Continue or check account application";
+            case "#change_pass" -> "Change expired password in Account Management";
+            default -> label;
+        };
+    }
+
+    private String failureGuidance() {
+        String lower = message.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("locked out") || lower.contains("too many failed login attempts"))
+            return "IBKR has restricted sign-in after failed attempts. Follow the wait or account-recovery "
+                + "instructions above before retrying. Reject this form to stop the attempt.";
+        if (lower.contains("password has expired"))
+            return "Reset the expired password using IBKR's account-recovery instructions before signing in again. "
+                + "Reject this form to stop the attempt.";
+        if (loginFailed()) return "Sign-in did not complete. Review the Gateway message above, then choose a recovery action. "
+            + "If Gateway returns to login, Folio will ask for credentials again. Reject this form to stop the attempt.";
+        return "";
+    }
+
+    boolean loginFailed() {
+        if (!(window instanceof JDialog dialog)) return false;
+        String title = plain(dialog.getTitle()).toLowerCase(java.util.Locale.ROOT);
+        String lower = message.toLowerCase(java.util.Locale.ROOT);
+        return java.util.Set.of("unrecognized username or password", "invalid username or password",
+            "login failed", "authentication failed", "error during authentication",
+            "connection to server failed").contains(title)
+            || lower.contains("locked out") || lower.contains("too many failed login attempts")
+            || lower.contains("password has expired");
+    }
+
+    boolean returnsToLogin(ObjectNode values) {
+        if (loginFailed()) return true;
+        if (codeSubmit != null) return false;
+        String selected = values.path("auth_action").asText();
+        for (int i = 0; i < actions.size(); i++) {
+            Action action = actions.get(i);
+            if (selected.equals((i + 1) + ": " + action.label()) && action.href() == null
+                && java.util.Set.of("Cancel", "No", "Back").contains(action.label())) return true;
+        }
+        return false;
+    }
 
     private Action mobileCodeSubmission(java.util.Set<String> text) {
         if (!supported() || inputs.size() != 1 || !selections.isEmpty() || actions.size() != 2

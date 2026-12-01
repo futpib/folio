@@ -165,6 +165,19 @@ public final class AuthenticationPatch {
                                 mark("error-dismissed");
                                 return;
                             }
+                            Path failure = directory.resolve("reject-authentication");
+                            if (Files.exists(failure)) {
+                                String[] message = Files.readString(failure).split("\n", 2);
+                                Files.delete(failure);
+                                // Preserve the installed login controls while exercising other failure routes.
+                                JOptionPane.showMessageDialog(window, message[1], message[0], JOptionPane.ERROR_MESSAGE);
+                                return;
+                            }
+                            if (Files.deleteIfExists(directory.resolve("cancel-authentication"))) {
+                                JOptionPane.showConfirmDialog(window, "Choose an authentication method.",
+                                    "Choose authentication", JOptionPane.OK_CANCEL_OPTION);
+                                return;
+                            }
                             names.get(0).setText(""); passwords.get(0).setText("");
                             login = window;
                             window.setVisible(false);

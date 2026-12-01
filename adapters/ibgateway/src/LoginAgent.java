@@ -29,6 +29,7 @@ public final class LoginAgent {
     private static volatile AuthPrompt authPrompt;
     private static volatile AuthPrompt suppressedPrompt;
     private static boolean rejectedCredentials;
+    private static String retryReason = "", retryMessage = "";
     private static boolean recoveryAttempted;
     private static Path settingsDirectory;
     private static volatile String status = "starting";
@@ -248,8 +249,8 @@ public final class LoginAgent {
             // Once rejected, never silently reuse credentials from the local file in this process.
             values = rejectedCredentials ? JSON.createObjectNode() : localCredentials();
             ObjectNode request = JSON.createObjectNode().put("method", "challenge").put("retry_credentials", rejectedCredentials)
-                .put("prompt", (rejectedCredentials ? "IBKR rejected the username or password. Enter corrected credentials. " : "")
-                    + "Sign in to IB Gateway (" + mode + "). Approve IBKR Mobile authentication when prompted.");
+                .put("retry_reason", retryReason).put("retry_message", retryMessage)
+                .put("prompt", credentialPrompt());
             var fields = request.putArray("fields");
             if (!values.hasNonNull("username")) fields.add(JSON.createObjectNode().put("id", "username").put("label", "IBKR username").put("kind", "text"));
             if (!values.hasNonNull("password")) fields.add(JSON.createObjectNode().put("id", "password").put("label", "IBKR password").put("kind", "secret"));
@@ -332,7 +333,8 @@ public final class LoginAgent {
         setStatus("working");
         long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
         AuthPrompt handled = null;
-        boolean retryCredentials = false;
+        AuthPrompt retryPrompt = null;
+        String reason = "";
         while (System.nanoTime() < deadline) {
             AuthPrompt prompt = authPrompt;
             if (prompt != null && !prompt.supported()) {
@@ -341,7 +343,9 @@ public final class LoginAgent {
             }
             if (prompt == null) {
                 handled = null;
-                if (retryCredentials && login != null) {
+                if (retryPrompt != null && login != null) {
+                    prepareRetry(reason, retryPrompt);
+                    suppressed = null;
                     watchingStartup = false;
                     return true;
                 }
@@ -362,14 +366,22 @@ public final class LoginAgent {
                         if (current != null) dismissed[0] = prompt.dismissCredentialError(apiConfiguration, current.window());
                     });
                     if (!dismissed[0]) { Thread.sleep(200); continue; }
-                    rejectedCredentials = true;
-                    retryCredentials = true;
+                    retryPrompt = prompt;
+                    reason = "credentials_rejected";
                     diagnose("credentials_rejected");
-                } else if (!answerPrompt(prompt)) return false;
+                } else {
+                    PromptResult result = answerPrompt(prompt);
+                    if (result == PromptResult.STOP) return false;
+                    if (result == PromptResult.RETRY_LOGIN) {
+                        retryPrompt = prompt;
+                        reason = "authentication_incomplete";
+                    }
+                }
                 // If recovery leaves the dialog open, offer it for review instead of retrying.
                 handled = recovering[0] ? null : prompt;
             }
             if (authPrompt == null && login == null && apiReady()) {
+                retryReason = ""; retryMessage = "";
                 watchingStartup = false; diagnose("ready"); setStatus("ready"); return true;
             }
             Thread.sleep(200);
@@ -377,11 +389,34 @@ public final class LoginAgent {
         watchingStartup = false; diagnose("login_timeout"); setStatus("failed"); return false;
     }
 
-    private static boolean answerPrompt(AuthPrompt target) throws Exception {
+    private static void prepareRetry(String reason, AuthPrompt prompt) {
+        rejectedCredentials = true;
+        retryReason = reason;
+        // Keep prior error text on the private form, bounded independently of Gateway's UI.
+        int length = prompt.message.codePointCount(0, prompt.message.length());
+        retryMessage = prompt.message.substring(0, prompt.message.offsetByCodePoints(0, Math.min(length, 600)))
+            + (length > 600 ? "…" : "");
+    }
+
+    private static String credentialPrompt() {
+        String retry = switch (retryReason) {
+            case "credentials_rejected" -> "IBKR rejected the username or password. Check the username and Caps Lock; passwords are case sensitive. ";
+            case "authentication_incomplete" -> "The previous sign-in did not complete and Gateway returned to login. Resolve the Gateway message below before retrying. ";
+            default -> "";
+        };
+        if (rejectedCredentials) retry += "Enter credentials to try again, or reject this form to stop. "
+            + "Previously used credentials will not be sent automatically. Answers are not saved to .env.local.\n\n";
+        return retry + "Sign in to IB Gateway (" + mode + "). Approve IBKR Mobile authentication when prompted."
+            + (retryMessage.isEmpty() ? "" : "\n\nPrevious Gateway message:\n" + retryMessage);
+    }
+
+    private enum PromptResult { STOP, CONTINUE, RETRY_LOGIN }
+
+    private static PromptResult answerPrompt(AuthPrompt target) throws Exception {
         boolean[] current = {false};
         SwingUtilities.invokeAndWait(() -> current[0] = target.current(apiConfiguration,
             login == null ? null : login.window()));
-        if (!current[0]) return true;
+        if (!current[0]) return PromptResult.CONTINUE;
         diagnose("waiting_auth_input");
         send(target.request);
         String id = receive("opened").path("challenge_id").asText();
@@ -402,13 +437,14 @@ public final class LoginAgent {
             // The withdrawal acknowledgement belongs to this step, not the next form's result.
             receive("recorded");
             if (supplied.isObject()) ((ObjectNode)supplied).removeAll();
-            return true;
+            return PromptResult.CONTINUE;
         }
         if (!supplied.isObject()) {
-            watchingStartup = false; diagnose("auth_input_declined"); setStatus("failed"); return false;
+            watchingStartup = false; diagnose("auth_input_declined"); setStatus("failed"); return PromptResult.STOP;
         }
         boolean[] applied = {false};
         boolean[] stillCurrent = {false};
+        boolean retry = target.returnsToLogin((ObjectNode)supplied);
         try {
             diagnose("submitting_auth_input");
             SwingUtilities.invokeAndWait(() -> {
@@ -422,10 +458,10 @@ public final class LoginAgent {
         result(id, applied[0] ? "succeeded" : "cancelled");
         // The periodic scan can still hold the old snapshot after controls change on the EDT.
         if (!applied[0] && stillCurrent[0]) {
-            watchingStartup = false; diagnose("auth_input_not_submitted"); setStatus("failed"); return false;
+            watchingStartup = false; diagnose("auth_input_not_submitted"); setStatus("failed"); return PromptResult.STOP;
         }
         diagnose(applied[0] ? "auth_input_submitted" : "auth_prompt_changed");
-        return true;
+        return applied[0] && retry ? PromptResult.RETRY_LOGIN : PromptResult.CONTINUE;
     }
 
     private static boolean apiReady() {

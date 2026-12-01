@@ -307,9 +307,34 @@ class GatewayProcess:
                             )
                         )
                         if not dialog and message.get("retry_credentials") is True:
+                            reason = message.get("retry_reason", "credentials_rejected")
+                            detail = message.get("retry_message", "")
+                            if reason not in {
+                                "",
+                                "credentials_rejected",
+                                "authentication_incomplete",
+                            }:
+                                raise ValueError("invalid Gateway retry reason")
+                            if not isinstance(detail, str) or len(detail.encode()) > 2500:
+                                raise ValueError("invalid Gateway retry message")
+                            retry = {
+                                "credentials_rejected": (
+                                    "IBKR rejected the username or password. Check the username "
+                                    "and Caps Lock; passwords are case sensitive. "
+                                ),
+                                "authentication_incomplete": (
+                                    "The previous sign-in did not complete and Gateway returned "
+                                    "to login. Resolve the Gateway message below before retrying. "
+                                ),
+                                "": "",
+                            }[reason]
                             prompt = (
-                                "IBKR rejected the username or password. "
-                                "Enter corrected credentials. " + prompt
+                                retry
+                                + "Enter credentials to try again, or reject this form to stop. "
+                                "Previously used credentials will not be sent automatically. "
+                                "Answers are not saved to .env.local.\n\n"
+                                + prompt
+                                + ("\n\nPrevious Gateway message:\n" + detail if detail else "")
                             )
                         if not isinstance(prompt, str) or len(prompt.encode()) > 4096:
                             raise ValueError("invalid Gateway prompt")

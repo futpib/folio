@@ -126,7 +126,13 @@ passkey interactions require direct Gateway access. Account takeover requires
 the user's explicit Zond choice. The known English "Unrecognized Username or
 Password" dialog is acknowledged automatically when its sole button is `OK`.
 Folio then asks for both credentials again through Zond, without reusing rejected
-local values. Recovery links and other dialogs require explicit input. The adapter
+local values. That form keeps the original error and explains correction and
+rejection; answers are not saved to `.env.local`. Other authentication failures,
+lockouts, expired passwords and connection errors show their message before the
+recovery instructions. After an acknowledged error or Cancel/No/Back returns
+Gateway to login, a fresh credential form appears without waiting for the login
+timeout. No credentials are automatically resubmitted. Recovery links have
+distinct labels, and those links and other dialogs require explicit input. The adapter
 also recognizes the standard "Second Factor Authentication" mobile authenticator
 code dialog with one code field and `OK`/`Cancel` buttons. Its Zond form asks only
 for the code and submits it with `OK`; rejecting the form cancels sign-in.
@@ -171,6 +177,10 @@ consecutive Zond forms, repeated credential rejection and correction, explicit
 session takeover, withdrawal, and Gateway's original error acknowledgment,
 SMS-code controls, and single-step mobile authenticator submission. Authentication
 remains offline.
+The credential and failure-recovery steps run through a real `zondctl review`
+terminal, including hidden input. Additional Swing dialogs on the installed login
+screen exercise expired codes, throttling, lockout, password expiry, connection
+failure and cancellation; these dialogs simulate provider responses.
 This case needs passwordless `sudo` to create a network-only namespace while
 preserving host UIDs for the credential-path checks; it drops privileges before
 starting the test, Folio, Zond or Gateway. Other Gateway cases use unprivileged

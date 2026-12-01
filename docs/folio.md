@@ -210,8 +210,18 @@ opens a fresh form before any button is pressed.
 The known English "Unrecognized Username or Password" error is acknowledged
 automatically when its sole button is `OK`. Folio then requests both credentials
 again, without reusing rejected values from `.env.local` during that Gateway
-process. Recovery links and other dialog actions require explicit input. Failed
-or declined sign-in is reported to the caller; another read can retry it.
+process. The retry form retains the Gateway error and explains how to correct
+credentials or reject the attempt; answers are not saved to `.env.local`.
+Other login/authentication errors, expired passwords, lockouts and connection
+failures show Gateway's message first with recovery guidance. Acknowledging an
+error or choosing Cancel/No/Back requests fresh credentials if Gateway returns
+to its login screen, without silently resubmitting local credentials or waiting
+for the startup timeout. Respect any wait or account-recovery instructions
+before submitting again. Recovery links have distinct action labels, including
+username/password recovery and account-application status, and still require
+explicit input. Error text stays in the private forms, outside logs and audit
+records. Failed or declined sign-in is reported to the caller; another read can
+retry it.
 
 Complete local credentials avoid the initial Zond form, but follow-up input still
 requires Zond. After upgrading from a credentials-only registration, run

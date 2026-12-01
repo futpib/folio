@@ -148,8 +148,49 @@ public final class AuthPromptTest {
             check(new AuthPrompt(mobileDialog).apply(JSON.createObjectNode().put("auth_input_1", "246810")));
         });
         SwingUtilities.invokeAndWait(() -> check(clicked == 5 && !mobileDialog.isShowing()));
+        testFailureRoutes();
         testCheckboxes();
         System.out.println("PASS: private inputs, stale controls, choices, checkboxes, acknowledgments, single-step authenticator");
+    }
+
+    private static void testFailureRoutes() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            for (String[] failure : new String[][]{
+                {"Authentication failed", "The security code expired. Request a new code.", "Sign-in did not complete"},
+                {"Error during authentication", "The request timed out.", "Sign-in did not complete"},
+                {"Connection to server failed", "Check connectivity.", "Sign-in did not complete"},
+                {"Login failed", "Too many failed login attempts. Please wait before retrying.", "before retrying"},
+                {"Login failed", "You have been locked out.", "account-recovery"},
+                {"Login failed", "Your password has expired and must be reset.", "Reset the expired password"},
+            }) {
+                JDialog dialog = new JDialog((Frame)null, failure[0]);
+                JPanel panel = new JPanel(); dialog.add(panel);
+                panel.add(new JLabel(failure[1])); panel.add(new JButton("OK"));
+                dialog.pack(); dialog.setVisible(true);
+                AuthPrompt prompt = new AuthPrompt(dialog);
+                check(prompt.actionable() && prompt.loginFailed() && !prompt.credentialsRejected());
+                String text = prompt.request.path("prompt").asText();
+                check(text.startsWith(failure[0]) && text.contains(failure[1]) && text.contains(failure[2]));
+                check(prompt.returnsToLogin(JSON.createObjectNode().put("auth_action", "1: OK")));
+                check(!prompt.dismissCredentialError(new ApiConfiguration(14002), null));
+                dialog.dispose();
+            }
+            JDialog dialog = new JDialog((Frame)null, "Choose authentication");
+            JPanel panel = new JPanel(); dialog.add(panel);
+            panel.add(new JButton("Continue")); panel.add(new JButton("Cancel"));
+            JEditorPane links = new JEditorPane("text/html", "<html>Reset password <a href='#pass_reset'>here</a>. "
+                + "Check application <a href='#account_status'>here</a>.</html>");
+            links.setEditable(false); links.addHyperlinkListener(event -> {}); panel.add(links);
+            dialog.pack(); dialog.setVisible(true);
+            AuthPrompt prompt = new AuthPrompt(dialog);
+            check(!prompt.loginFailed());
+            check(!prompt.returnsToLogin(JSON.createObjectNode().put("auth_action", "1: Continue")));
+            check(prompt.returnsToLogin(JSON.createObjectNode().put("auth_action", "2: Cancel")));
+            var choices = prompt.request.path("fields").get(0).path("choices");
+            check(choices.get(2).asText().equals("3: Retrieve username or reset password"));
+            check(choices.get(3).asText().equals("4: Continue or check account application"));
+            dialog.dispose();
+        });
     }
 
     private static void testCheckboxes() throws Exception {

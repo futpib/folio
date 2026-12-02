@@ -17,6 +17,7 @@ from .gateway import (
     AccountValue,
     ContractInfo,
     ContractSearchResult,
+    Execution,
     GatewayRequestError,
     GatewayStatus,
     GatewayTimeout,
@@ -185,6 +186,20 @@ class OfficialGateway:
                     if self._positions_pending is pending:
                         self._positions_pending = None
                 self._cancel(client, client.cancelPositions)
+
+    async def executions(self, symbol: str | None = None) -> list[Execution]:
+        from ibapi.execution import ExecutionFilter
+
+        filters = ExecutionFilter()
+        filters.symbol = symbol or ""
+        request_id, pending, client = await self._begin_request()
+        try:
+            self._send(client, lambda: client.reqExecutions(request_id, filters))
+            return await self._wait(request_id, pending)
+        finally:
+            # TWS has no cancelExecutions; ignore callbacks after timeout or cancellation.
+            with self._pending_lock:
+                self._pending.pop(request_id, None)
 
     async def contract_details(self, contract: ContractSpec) -> list[ContractInfo]:
         request_id, pending, client = await self._begin_request()
@@ -533,6 +548,29 @@ class OfficialGateway:
 
             def positionEnd(self) -> None:
                 gateway._complete_positions()
+
+            def execDetails(self, reqId: int, contract: Any, execution: Any) -> None:
+                gateway._append(
+                    reqId,
+                    Execution(
+                        account=execution.acctNumber,
+                        contract=gateway._contract_info(contract),
+                        execution_id=execution.execId,
+                        time=execution.time,
+                        side=execution.side,
+                        quantity=Decimal(str(execution.shares)),
+                        price=float(execution.price),
+                        exchange=execution.exchange,
+                        order_id=int(execution.orderId),
+                        permanent_id=int(execution.permId),
+                        client_id=int(execution.clientId),
+                        cumulative_quantity=Decimal(str(execution.cumQty)),
+                        average_price=float(execution.avgPrice),
+                    ),
+                )
+
+            def execDetailsEnd(self, reqId: int) -> None:
+                gateway._complete_items(reqId)
 
             def contractDetails(self, reqId: int, contractDetails: Any) -> None:
                 gateway._append(

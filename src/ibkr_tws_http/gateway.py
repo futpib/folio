@@ -94,6 +94,23 @@ class Position:
 
 
 @dataclass(frozen=True, slots=True)
+class Execution:
+    account: str
+    contract: ContractInfo
+    execution_id: str
+    time: str
+    side: str
+    quantity: Decimal
+    price: float
+    exchange: str
+    order_id: int
+    permanent_id: int
+    client_id: int
+    cumulative_quantity: Decimal
+    average_price: float
+
+
+@dataclass(frozen=True, slots=True)
 class ContractSearchResult:
     contract: ContractInfo
     derivative_security_types: tuple[str, ...]
@@ -166,6 +183,8 @@ class Gateway(Protocol):
     async def account_summary(self, tags: frozenset[str]) -> list[AccountValue]: ...
 
     async def positions(self) -> list[Position]: ...
+
+    async def executions(self, symbol: str | None = None) -> list[Execution]: ...
 
     async def contract_details(self, contract: ContractSpec) -> list[ContractInfo]: ...
 

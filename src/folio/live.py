@@ -157,6 +157,26 @@ async def ibkr_read(connector, resource, spec, filters):
         raise ValueError("--duration requires an IBKR volatility-history read")
     if spec.since or spec.until or spec.cursor:
         raise ValueError("IBKR live snapshots do not support history filters")
+    if resource == "trades":
+        if filters:
+            raise ValueError("IBKR trades do not accept option quote filters")
+        result = await connector.call(
+            CallRequest(
+                endpoint="/v1/executions",
+                params=[("symbol", spec.symbol)] if spec.symbol else [],
+            )
+        )
+        body = payload(result)
+        return failure(result, body) or page(
+            result,
+            body,
+            body,
+            symbol=spec.symbol,
+            coverage="executions available to the connected TWS API client",
+            history_complete=False,
+            commissions_included=False,
+            time_format="IBKR server time, preserved as supplied",
+        )
     if resource == "option-chains":
         return await ibkr_option_chains(connector, spec, filters)
     if resource == "options":

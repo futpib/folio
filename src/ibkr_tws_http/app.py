@@ -4,6 +4,7 @@ import asyncio
 import math
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from datetime import UTC, datetime
 from statistics import mean, median, pstdev
 from typing import Annotated
@@ -34,6 +35,7 @@ from .models import (
     ContractResponse,
     ContractSearchResponse,
     ContractSpec,
+    ExecutionResponse,
     GatewayTimeoutResponse,
     HistoricalBarResponse,
     HistoricalBarsRequest,
@@ -589,6 +591,14 @@ def create_app(settings: Settings, gateway: Gateway | None = None) -> FastAPI:
             )
             for value in values
         ]
+
+    @app.get("/v1/executions", response_model=list[ExecutionResponse])
+    async def executions(
+        symbol: Annotated[str | None, Query(min_length=1, max_length=32)] = None,
+    ) -> list[ExecutionResponse]:
+        policy.require_feature("executions")
+        values = policy.filter_executions(await active_gateway.executions(symbol))
+        return [ExecutionResponse(**asdict(value)) for value in values]
 
     @app.post("/v1/contracts/details", response_model=list[ContractResponse])
     async def contract_details(contract: ContractSpec) -> list[ContractResponse]:

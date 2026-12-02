@@ -14,6 +14,7 @@ from ibkr_tws_http.gateway import (
     AccountValue,
     ContractInfo,
     ContractSearchResult,
+    Execution,
     GatewayRequestError,
     GatewayStatus,
     GatewayTimeout,
@@ -79,6 +80,29 @@ class FakeGateway:
 
     async def accounts(self) -> list[str]:
         return ["DU111", "DU222"]
+
+    async def executions(self, symbol=None) -> list[Execution]:
+        self.execution_symbol = symbol
+        return [
+            Execution(
+                account=account,
+                contract=contract(ticker),
+                execution_id=f"fill.{index}.01",
+                time="20261202 10:15:00 US/Eastern",
+                side="BOT",
+                quantity=Decimal("1.25"),
+                price=191.2,
+                exchange="NASDAQ",
+                order_id=12,
+                permanent_id=34,
+                client_id=0,
+                cumulative_quantity=Decimal("2.5"),
+                average_price=191.1,
+            )
+            for index, (account, ticker) in enumerate(
+                (("DU111", "AAPL"), ("DU222", "AAPL"), ("DU111", "MSFT"))
+            )
+        ]
 
     async def account_summary(self, tags: frozenset[str]) -> list[AccountValue]:
         self.summary_tags = tags
@@ -231,6 +255,15 @@ def test_read_only_routes_apply_response_and_contract_policy() -> None:
         assert len(positions) == 1
         assert positions[0]["account"] == "paper"
         assert positions[0]["contract"]["symbol"] == "AAPL"
+
+        fills = client.get("/v1/executions", params={"symbol": "AAPL"})
+        assert fills.status_code == 200, fills.text
+        assert len(fills.json()) == 1
+        assert fills.json()[0]["account"] == "paper"
+        assert fills.json()[0]["quantity"] == "1.25"
+        assert fills.json()[0]["price"] == 191.2
+        assert gateway.execution_symbol == "AAPL"
+        assert "DU111" not in fills.text and "DU222" not in fills.text
 
         response = client.post(
             "/v1/contracts/details",
@@ -393,6 +426,7 @@ def test_read_only_routes_apply_response_and_contract_policy() -> None:
             "/v1/accounts",
             "/v1/account-summary",
             "/v1/positions",
+            "/v1/executions",
             "/v1/contracts/details",
             "/v1/contracts/search",
             "/v1/options/chains",
@@ -456,8 +490,12 @@ def test_rejects_out_of_policy_and_naive_historical_time() -> None:
 
 
 def test_disabled_feature_is_not_exposed() -> None:
-    with TestClient(create_app(settings(features=frozenset({"status"})), FakeGateway())) as client:
+    gateway = FakeGateway()
+    with TestClient(create_app(settings(features=frozenset({"status"})), gateway)) as client:
         response = client.get("/v1/positions")
+        fills = client.get("/v1/executions")
+        assert fills.status_code == 403
+        assert not hasattr(gateway, "execution_symbol")
     assert response.status_code == 403
     assert response.json() == {"detail": "feature 'positions' is disabled"}
 

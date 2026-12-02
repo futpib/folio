@@ -152,7 +152,7 @@ class Connection:
     def live_resources(self) -> tuple[str, ...]:
         extra = {
             "binance": ("orders",),
-            "ibkr": ("options", "option-chains", "volatility-history"),
+            "ibkr": ("options", "option-chains", "volatility-history", "trades"),
         }
         return (*(r for r in self.resources if r != "interest"), *extra.get(self.provider, ()))
 

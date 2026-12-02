@@ -59,6 +59,9 @@ IV source, Greeks, delayed-feed labels, collection times and partial coverage.
 See [IBKR options](docs/folio.md#ibkr-options) for filters and reusable Zond rules.
 Use `folio read ibkr volatility-history --live --symbol MSTR --duration '6 M'`
 for [daily IV and realized-volatility history](docs/folio.md#ibkr-volatility-history).
+Use `folio read ibkr trades --live --symbol MSTR` for
+[execution prices and partial fills](docs/folio.md#ibkr-executions) visible to the
+connected TWS client.
 
 Binance setup creates an Ed25519 signing key for a fresh installation and prints
 the public key to paste into Binance's **Self-generated** API key form. It saves

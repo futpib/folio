@@ -240,6 +240,49 @@ def test_loads_vendored_official_client() -> None:
     assert bindings.wrapper.__module__ == "ibapi.wrapper"
 
 
+@pytest.mark.parametrize("interruption", ["timeout", "cancel", "error"])
+def test_execution_reads_require_end_and_ignore_late_callbacks(interruption) -> None:
+    from ibkr_tws_http.mock_tws import MockContract, MockTickType, MockTwsClient, MockWrapper
+
+    class IncompleteClient(MockTwsClient):
+        def reqExecutions(self, request_id, filters):
+            self.execution_request = request_id
+            super().reqExecutions(request_id, filters)
+            if interruption == "error":
+                self.wrapper.error(request_id, 123, 321, "Execution request rejected")
+
+    async def scenario():
+        gateway = OfficialGateway(
+            TwsConfig(connect_timeout_seconds=0.5, request_timeout_seconds=0.1),
+            IbApiBindings(IncompleteClient, MockWrapper, MockContract, MockTickType),
+        )
+        await gateway.start()
+        try:
+            client = await gateway._connected_client()
+            # Preserve partial fills, but withhold the completion callback.
+            completed = client.execDetailsEnd
+            client.execDetailsEnd = lambda request_id: None
+            task = asyncio.create_task(gateway.executions("XXI"))
+            while not hasattr(client, "execution_request"):
+                await asyncio.sleep(0)
+            request_id = client.execution_request
+            if interruption == "cancel":
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                expected = GatewayTimeout if interruption == "timeout" else GatewayRequestError
+                with pytest.raises(expected):
+                    await task
+            assert gateway._pending == {}
+            completed(request_id)
+            assert gateway._pending == {}
+        finally:
+            await gateway.stop()
+
+    asyncio.run(scenario())
+
+
 def test_official_callback_bridge_round_trip() -> None:
     async def scenario() -> None:
         FakeClient.instances.clear()

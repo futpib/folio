@@ -11,6 +11,7 @@ from .gateway import (
     AccountValue,
     ContractInfo,
     ContractSearchResult,
+    Execution,
     Gateway,
     GatewayRequestError,
     GatewayStatus,
@@ -190,6 +191,9 @@ class CachingGateway:
 
     async def positions(self) -> list[Position]:
         return await self._gateway.positions()
+
+    async def executions(self, symbol: str | None = None) -> list[Execution]:
+        return await self._gateway.executions(symbol)
 
     async def contract_details(self, contract: ContractSpec) -> list[ContractInfo]:
         await self._ensure_connection()

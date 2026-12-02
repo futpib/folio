@@ -1,0 +1,3 @@
+rule folio-ibkr-trades() {
+  run /usr/bin/uv run --no-sync --frozen --directory "~/code/folio" folio read ibkr trades --live --verbose
+}

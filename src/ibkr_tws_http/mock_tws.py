@@ -124,6 +124,29 @@ class MockTwsClient:
     def cancelPositions(self) -> None:
         pass
 
+    def reqExecutions(self, request_id: int, filters) -> None:
+        if not filters.symbol or filters.symbol == "XXI":
+            for index, (quantity, price) in enumerate(((1, 4.1), (2, 4.25)), start=1):
+                self.wrapper.execDetails(
+                    request_id,
+                    OPTIONS[0],
+                    SimpleNamespace(
+                        acctNumber="DU424242",
+                        execId=f"fixture.{index}.01",
+                        time="20261202 10:15:00 US/Eastern",
+                        side="BOT",
+                        shares=quantity,
+                        price=price,
+                        exchange="CBOE",
+                        orderId=12,
+                        permId=34,
+                        clientId=0,
+                        cumQty=1 if index == 1 else 3,
+                        avgPrice=4.1 if index == 1 else 4.2,
+                    ),
+                )
+        self.wrapper.execDetailsEnd(request_id)
+
     def reqContractDetails(self, request_id: int, requested: MockContract) -> None:
         if requested.secType == "OPT":
             values = list(OPTIONS)

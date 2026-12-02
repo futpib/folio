@@ -216,6 +216,23 @@ ibkr_config = "ibkr.toml"
 
             definitions, _ = read("option-chains", "--live", "--symbol", "XXI")
             assert definitions["items"][0]["expirations"] == ["20280121"]
+            trades, stderr = read("trades", "--live", "--symbol", "XXI", "--verbose")
+            assert trades["ok"] and trades["source"] == "live"
+            assert [row["quantity"] for row in trades["items"]] == ["1", "2"]
+            assert [row["price"] for row in trades["items"]] == ["4.1", "4.25"]
+            assert trades["items"][0]["contract"]["multiplier"] == "100"
+            assert trades["items"][0]["account"] == "account"
+            assert trades["items"][0]["time"] == "20261202 10:15:00 US/Eastern"
+            assert not trades["scope"]["history_complete"]
+            assert not trades["scope"]["commissions_included"]
+            assert b"/v1/executions" in stderr
+            assert b"DU424242" not in stderr
+            empty, _ = read("trades", "--live", "--symbol", "MSTR")
+            assert empty["items"] == [] and not empty["scope"]["history_complete"]
+            cached_trades = subprocess.run(
+                [*command, "read", "ibkr", "trades"], capture_output=True, timeout=10
+            )
+            assert cached_trades.returncode != 0 and b"requires --live" in cached_trades.stderr
             held, stderr = read("options", "--live", "--timeout-seconds", "3", "--verbose")
             assert held["ok"] and held["resource"] == "options"
             assert held["scope"]["selection"] == "portfolio" and len(held["items"]) == 2
@@ -263,6 +280,8 @@ ibkr_config = "ibkr.toml"
             assert history["summary"]["end"] == "2026-08-26T00:00:00Z"
             assert b"/v1/volatility/history" in stderr
             for args, error in [
+                (["trades", "--live", "--since", "2026-12-01"], b"history filters"),
+                (["trades", "--live", "--market-data-type", "auto"], b"quote filters"),
                 (["options"], b"requires --live"),
                 (["positions", "--market-data-type", "auto"], b"require --live"),
                 (["options", "--live", "--symbol", "XXI"], b"both --symbol and --expiration"),

@@ -3,7 +3,14 @@ from __future__ import annotations
 from dataclasses import replace
 
 from .config import ExposureConfig
-from .gateway import AccountValue, ContractInfo, ContractSearchResult, OptionChain, Position
+from .gateway import (
+    AccountValue,
+    ContractInfo,
+    ContractSearchResult,
+    Execution,
+    OptionChain,
+    Position,
+)
 from .models import ContractSpec, OptionChainsRequest
 
 
@@ -71,6 +78,13 @@ class ExposurePolicy:
 
     def filter_contracts(self, contracts: list[ContractInfo]) -> list[ContractInfo]:
         return [contract for contract in contracts if self._contract_allowed(contract)]
+
+    def filter_executions(self, executions: list[Execution]) -> list[Execution]:
+        return [
+            replace(value, account=self.public_account(value.account))
+            for value in executions
+            if self._account_allowed(value.account) and self._contract_allowed(value.contract)
+        ]
 
     def filter_contract_search(
         self, results: list[ContractSearchResult]

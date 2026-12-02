@@ -976,6 +976,45 @@ The [reusable Zond rule](ibkr-volatility-history.zond) takes only a symbol and
 lookback, for example `zondctl --host futpib-vm invoke folio-ibkr-volatility-history
 MSTR '6 M'`.
 
+## IBKR executions
+
+Read the fills currently available to the connected TWS API client:
+
+```sh
+uv run folio read ibkr trades --live --verbose
+uv run folio read ibkr trades --live --symbol MSTR
+```
+
+This uses `reqExecutions` and waits for `execDetailsEnd`. Each partial fill keeps
+its execution ID, original server timestamp, side, quantity, price, execution
+venue, order identifiers and full contract identity, including option expiry,
+strike, right and multiplier. Prices exclude commissions; multiply each fill's
+price by its quantity and contract multiplier to obtain its gross premium.
+Cumulative quantity and average price belong to the order, not to that individual
+fill. Execution corrections retain their separate IDs; callers must account for
+corrections before summing fills.
+
+These are fresh, uncached reads, subject to the `executions` exposure feature and
+the existing account, symbol, security-type and exchange filters. Account IDs
+use the configured aliases. This resource is live-only and does not add a
+persistent execution archive. The low-level route is `GET /v1/executions` with
+an optional `symbol` query parameter.
+
+The response explicitly sets `scope.history_complete` and
+`scope.commissions_included` to false. IB Gateway provides the current trading
+day's executions since midnight; TWS can expose a longer window depending on its
+Trade Log settings. Visibility also depends on the connected API client's
+settings. An empty result does not prove there were no
+trades in the account. This command does not change client IDs, master-client
+settings or Gateway configuration. It rejects date and pagination filters rather
+than claiming to provide account-wide historical fills. See IBKR's
+[execution documentation](https://www.interactivebrokers.com/docs/tws-api/doc/order-management/execution-details).
+
+Use the narrowly scoped [Zond rule](ibkr-trades.zond) for
+`zondctl --host futpib-vm invoke folio-ibkr-trades` after deployment and approval.
+Existing configurations with an explicit exposure feature list must include
+`executions` to enable this route.
+
 ## One-off API calls
 
 `folio call CONNECTION ENDPOINT` runs one requested live call through the adapter.

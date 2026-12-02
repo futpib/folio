@@ -265,6 +265,22 @@ class PositionResponse(StrictModel):
     average_cost: float
 
 
+class ExecutionResponse(StrictModel):
+    account: str
+    contract: ContractResponse
+    execution_id: str
+    time: str
+    side: str
+    quantity: Decimal
+    price: float
+    exchange: str
+    order_id: int
+    permanent_id: int
+    client_id: int
+    cumulative_quantity: Decimal
+    average_price: float
+
+
 class OptionComputationResponse(StrictModel):
     option_price: float | None = None
     implied_volatility: float | None = None

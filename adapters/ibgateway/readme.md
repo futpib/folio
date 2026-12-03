@@ -33,6 +33,11 @@ take over another session automatically. Dialog text travels only over the
 private input channel. Answers are applied only while the same window, controls
 and prompt remain present; changed/disappeared dialogs withdraw pending forms.
 Modal callbacks do not block the worker from servicing the next prompt.
+The known missing-`ibg.xml` recovery dialog inside the managed settings directory
+is handled once per Gateway process: select **Reset Default Settings**, clear
+**Don't display this message again**, and press **No**. The adapter rechecks the
+dialog after changing its controls. Unknown or recurring recovery dialogs still
+go to Zond review.
 Existing Folio installations must rerun `folio setup ibkr --yes` to register the
 new authentication field IDs, then restart `folio.service`.
 
@@ -141,7 +146,9 @@ finish; this is not a guarantee of coverage for every IBKR authentication method
 
 Keep `ibkr-tws-http` running as a separate service. It receives no credentials;
 its existing reconnect loop reconnects after Gateway is ready. During login,
-reads can return TWS-unavailable errors and callers can retry when ready. There
+managed Folio reads fail promptly with `login_required` and **IBKR is not
+authenticated yet**. Login continues in the independent Gateway supervisor;
+callers retry after completing authentication. There
 is one authentication flow for the Gateway session, independent of HTTP clients.
 
 Gateway's own Auto Restart settings control token-preserving daily restarts.

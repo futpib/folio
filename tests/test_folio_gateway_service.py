@@ -42,6 +42,17 @@ def control(*args):
     )
 
 
+def read_ready(client, resource="accounts"):
+    def read():
+        result = client.get(f"/v1/connections/ibkr/live/{resource}")
+        body = result.json()
+        if not body["ok"]:
+            assert body["error"]["error_code"] in {"login_required", "gateway_failed"}, body
+        return result if body["ok"] else None
+
+    return wait(read)
+
+
 @pytest.fixture
 def service(tmp_path):
     if control("show-environment").returncode:
@@ -128,7 +139,7 @@ def test_systemd_restart_and_crash_preserve_gateway_and_reconnect(service):
     directory = config.parent / "gateway"
     launch()
     assert not directory.exists()  # Gateway remains on demand.
-    first = client.get("/v1/connections/ibkr/live/accounts")
+    first = read_ready(client)
     assert first.json()["ok"], first.text
     pid = int((directory / "launches").read_text())
     child = int((directory / "child").read_text())
@@ -161,7 +172,7 @@ def test_systemd_restart_and_crash_preserve_gateway_and_reconnect(service):
     # Gateway crashes are recovered on the next read, not by restarting Folio.
     os.killpg(pid, signal.SIGKILL)
     wait(lambda: not client.get("/v1/status").json()["tws_connected"])
-    result = client.get("/v1/connections/ibkr/live/accounts")
+    result = read_ready(client)
     assert result.json()["ok"], result.text
     assert len((directory / "launches").read_text().splitlines()) == 2
     latest = int((directory / "launches").read_text().splitlines()[-1])
@@ -181,14 +192,76 @@ def test_failed_supervisor_startup_cleans_gateway_and_retries(service):
     launch()
     first = client.get("/v1/connections/ibkr/live/accounts").json()
     assert first["error"]["error_code"] == "login_required"
+    wait(lambda: (directory / "launches").exists())
     pid = int((directory / "launches").read_text())
     child = int((directory / "child").read_text())
     wait(lambda: not Path(f"/proc/{pid}").exists())
     wait(lambda: not Path(f"/proc/{child}").exists())
     hold.unlink()
-    second = client.get("/v1/connections/ibkr/live/accounts")
+    second = read_ready(client)
     assert second.json()["ok"], second.text
     assert len((directory / "launches").read_text().splitlines()) == 2
+
+
+def test_unauthenticated_reads_fail_fast_while_login_continues(service):
+    config, client, launch, *_ = service
+    directory = config.parent / "gateway"
+    directory.mkdir()
+    hold = directory / "hold"
+    hold.touch()
+    launch()
+    started = time.monotonic()
+    first = client.get("/v1/connections/ibkr/live/accounts").json()
+    cold_seconds = time.monotonic() - started
+    assert cold_seconds < 5, first  # Includes cold systemd startup.
+    assert first["error"]["error_code"] == "login_required"
+    assert "IBKR is not authenticated" in first["error"]["detail"]
+    wait(lambda: (directory / "submitted").exists())
+    pid = int((directory / "launches").read_text())
+    with ThreadPoolExecutor(4) as pool:
+        started = time.monotonic()
+        replies = list(
+            pool.map(
+                client.get,
+                [
+                    f"/v1/connections/ibkr/live/{resource}"
+                    for resource in ("accounts", "balances", "positions", "trades")
+                ],
+            )
+        )
+    warm_seconds = time.monotonic() - started
+    assert warm_seconds < 2, [reply.text for reply in replies]
+    for reply in replies:
+        body = reply.json()
+        assert body["error"]["error_code"] == "login_required", body
+        assert "IBKR is not authenticated" in body["error"]["detail"]
+    started = time.monotonic()
+    cli = subprocess.run(
+        [
+            str(Path(sys.executable).parent / "folio"),
+            "--config",
+            str(config),
+            "read",
+            "ibkr",
+            "positions",
+            "--live",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=3,
+    )
+    cli_seconds = time.monotonic() - started
+    assert cli.returncode == 1, cli.stdout + cli.stderr
+    assert "IBKR is not authenticated" in cli.stdout + cli.stderr
+    print(
+        f"Unauthenticated read: cold={cold_seconds:.3f}s; "
+        f"four concurrent={warm_seconds:.3f}s; CLI={cli_seconds:.3f}s"
+    )
+    assert Path(f"/proc/{pid}").exists()
+    assert (directory / "launches").read_text().splitlines() == [str(pid)]
+    hold.unlink()
+    assert read_ready(client).json()["ok"]
+    assert (directory / "launches").read_text().splitlines() == [str(pid)]
 
 
 @pytest.mark.skipif(not os.environ.get("FOLIO_TEST_ZONDD"), reason="requires FOLIO_TEST_ZONDD")
@@ -242,8 +315,10 @@ def test_pending_login_and_followup_survive_folio_restart(service):
                 reading = pool.submit(read)
                 challenge = wait(pending)[0]
                 assert [f["id"] for f in challenge["fields"]] == ["password"]
+                result = reading.result(timeout=2).json()
+                assert result["error"]["error_code"] == "login_required"
+                assert "IBKR is not authenticated" in result["error"]["detail"]
                 restart()
-                reading.result(timeout=10)
                 assert pending()[0]["challenge_id"] == challenge["challenge_id"]
                 request(
                     {
@@ -254,6 +329,8 @@ def test_pending_login_and_followup_survive_folio_restart(service):
                 )
                 followup = wait(pending)[0]
                 assert followup["context"]["step"] == "gateway_dialog"
+                result = read().json()
+                assert result["error"]["error_code"] == "login_required"
                 restart()
                 assert pending()[0]["challenge_id"] == followup["challenge_id"]
                 request(
@@ -263,7 +340,7 @@ def test_pending_login_and_followup_survive_folio_restart(service):
                         "values": {"auth_input_1": "fixture-code", "auth_action": "Submit"},
                     }
                 )
-                result = client.get("/v1/connections/ibkr/live/accounts")
+                result = read_ready(client)
                 assert result.json()["ok"], result.text
                 assert len((directory / "launches").read_text().splitlines()) == 1
                 wait(lambda: not pending())

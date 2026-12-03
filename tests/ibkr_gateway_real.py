@@ -13,7 +13,6 @@ import subprocess
 import sys
 import termios
 import time
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -38,6 +37,7 @@ class ReviewTerminal:
         self.base = base
         self.buffer = b""
         self.shown = b""
+        self.legacy_review = False
         self.master, slave = pty.openpty()
         try:
             self.process = subprocess.Popen(
@@ -67,23 +67,21 @@ class ReviewTerminal:
 
     def answer(self, form, values):
         shown = self.read_until("quit [q]: ")
-        assert form["prompt"].replace("\n", "\r\n") in shown
         os.write(self.master, b"a\n")
         for field in form["fields"]:
             value = values.get(field["id"], "")
-            if choices := field.get("choices"):
-                selected = field.get("selected_index")
-                suffix = (
-                    f" (Enter keeps {selected + 1})"
-                    if selected is not None
-                    else " (Enter skips)"
-                    if not field.get("required", True)
-                    else ""
-                )
-                self.read_until(f"Choose 1-{len(choices)}{suffix}: ")
+            if (choices := field.get("choices")) and not self.legacy_review:
+                shown += self.read_until(f"Choose 1-{len(choices)}")
+                shown += self.read_until(": ")
                 value = str(choices.index(value) + 1) if value else "0"
             else:
-                self.read_until(field["label"] + " (input hidden): ")
+                shown += self.read_until(field["label"] + " (input hidden): ")
+                self.legacy_review |= "Application-supplied form: {" in shown
+            # Older review clients show a JSON form after selecting Answer.
+            assert (
+                form["prompt"].replace("\n", "\r\n") in shown
+                or json.dumps(form["prompt"], ensure_ascii=False) in shown
+            ), repr(shown)
             wait(lambda: not termios.tcgetattr(self.master)[3] & termios.ECHO, self.base)
             os.write(self.master, (value + "\n").encode())
         self.read_until("credential_answered")
@@ -207,10 +205,7 @@ reconnect_delay_seconds = 0.2
         field = next(field for field in form["fields"] if field["id"] == "auth_action")
         return next(choice for choice in field["choices"] if choice.split(": ", 1)[1] == label)
 
-    with (
-        ExitStack() as stack,
-        ThreadPoolExecutor(1) as pool,
-    ):
+    with ExitStack() as stack:
         if interactive:
             config = base / "zond.toml"
             config.write_text(
@@ -240,7 +235,8 @@ reconnect_delay_seconds = 0.2
         assert not client.get("/v1/status").json()["tws_connected"]
         assert not launches
         # Exercise Folio's readiness path without inventing account data for the offline session.
-        future = pool.submit(client.portal.call, gateway._connected_client)
+        future = client.portal.start_task_soon(gateway._connected_client)
+        stack.callback(future.cancel)
         if interactive:
             form = wait(pending, base)[0]
             assert [field["id"] for field in form["fields"]] == ["password"]
@@ -372,7 +368,7 @@ reconnect_delay_seconds = 0.2
             wait(lambda: not pending(), base)
             (base / "show-recovery").touch()
             wait(lambda: (base / "settings-recovered").exists(), base)
-            assert not pending(), "known backup recovery must not require a form"
+            assert not pending(), "known settings reset must not require a form"
             assert any(row["stage"] == "recovering_settings" for row in stages())
             # A recurring recovery failure must go to review instead of looping silently.
             (base / "settings-recovered").unlink()
@@ -383,11 +379,28 @@ reconnect_delay_seconds = 0.2
             answer(
                 form,
                 {
-                    "auth_choice_1": "1: ibg.Fri.xml",
+                    "auth_choice_1": "5: Reset Default Settings",
                     "auth_choice_2": "Unchecked",
-                    "auth_action": action(form, "Yes"),
+                    "auth_action": action(form, "No"),
                 },
             )
+            # Manual changes still require a fresh form before the No action.
+            for _ in range(2):
+                previous = form["challenge_id"]
+                form = wait(
+                    lambda previous=previous: next(
+                        (item for item in pending() if item["challenge_id"] != previous), None
+                    ),
+                    base,
+                )
+                answer(
+                    form,
+                    {
+                        "auth_choice_1": "5: Reset Default Settings",
+                        "auth_choice_2": "Unchecked",
+                        "auth_action": action(form, "No"),
+                    },
+                )
             wait(lambda: (base / "settings-recovered").exists(), base)
             wait(lambda: not pending(), base)
         else:
@@ -414,7 +427,8 @@ reconnect_delay_seconds = 0.2
             (base / "show-conflict").touch()
             form = wait(pending, base)[0]
             assert not gateway.process.ready
-            future = pool.submit(client.portal.call, gateway._connected_client)
+            future = client.portal.start_task_soon(gateway._connected_client)
+            stack.callback(future.cancel)
             try:
                 future.result(timeout=0.3)
             except TimeoutError:

@@ -13,8 +13,8 @@ public final class SettingsRecoveryTest {
     private static JLabel message;
     private static JComboBox<String> choices;
     private static JCheckBox suppress;
-    private static JButton yes;
-    private static int clicks;
+    private static JButton yes, no;
+    private static int clicks, yesClicks;
 
     private static void check(boolean value) { if (!value) throw new AssertionError(); }
     private static String text(Path missing) {
@@ -31,13 +31,16 @@ public final class SettingsRecoveryTest {
             dialog = new JDialog((Frame)null, "IBKR Gateway"); panel = new JPanel(); dialog.add(panel);
             message = new JLabel(text(profile.resolve("ibg.xml"))); panel.add(message);
             panel.add(new JLabel("IBKR GATEWAY"));
-            choices = new JComboBox<>(new String[]{"ibg.Fri.xml", "Reset Default Settings"}); panel.add(choices);
+            choices = new JComboBox<>(new String[]{"ibg.Wed.xml", "ibg.Tue.xml", "ibg.Sat.xml", "ibg.Fri.xml", "Reset Default Settings"}); panel.add(choices);
             suppress = new JCheckBox("Don't display this message again."); panel.add(suppress);
-            yes = new JButton("Yes"); yes.addActionListener(event -> clicks++); panel.add(yes);
-            panel.add(new JButton("No")); dialog.pack(); dialog.setVisible(true);
+            yes = new JButton("Yes"); yes.addActionListener(event -> yesClicks++); panel.add(yes);
+            no = new JButton("No"); no.addActionListener(event -> {
+                check(choices.getSelectedIndex() == 4 && !suppress.isSelected()); clicks++;
+            }); panel.add(no); dialog.pack(); dialog.setVisible(true);
             check(!new AuthPrompt(dialog).recoverSettings(CONFIG, null, null));
-            choices.setSelectedIndex(1); check(!recover()); choices.setSelectedIndex(0);
             choices.setEnabled(false); check(!recover()); choices.setEnabled(true);
+            suppress.setEnabled(false); check(!recover()); suppress.setEnabled(true);
+            no.setEnabled(false); check(!recover()); no.setEnabled(true);
             yes.setEnabled(false); check(!recover()); yes.setEnabled(true);
             dialog.setTitle("Existing session detected"); check(!recover()); dialog.setTitle("IBKR Gateway");
             message.setText(text(root.resolveSibling("other/ibg.xml"))); check(!recover());
@@ -49,25 +52,27 @@ public final class SettingsRecoveryTest {
             check(!recover()); panel.remove(secret); dialog.pack();
             check(recover()); choices.setSelectedIndex(1); // Change after scheduling, before click.
         });
-        SwingUtilities.invokeAndWait(() -> {
-            check(clicks == 0); choices.setSelectedIndex(0); check(recover());
-        });
-        SwingUtilities.invokeAndWait(() -> {
-            check(clicks == 1 && choices.getSelectedIndex() == 0 && !suppress.isSelected());
-            suppress.setSelected(true); check(recover());
-        });
-        SwingUtilities.invokeAndWait(() -> check(clicks == 2 && suppress.isSelected()));
+        SwingUtilities.invokeAndWait(() -> check(clicks == 0));
+        // Reset does not depend on any backup being present or on the current selection.
+        Files.delete(backup);
+        for (int index = 0; index < 5; index++) for (boolean checked : new boolean[]{false, true}) {
+            int selected = index, expected = index * 2 + (checked ? 2 : 1);
+            SwingUtilities.invokeAndWait(() -> {
+                choices.setSelectedIndex(selected); suppress.setSelected(checked); check(recover());
+            });
+            SwingUtilities.invokeAndWait(() -> check(clicks == expected && yesClicks == 0));
+        }
         Files.writeString(profile.resolve("ibg.xml"), "existing settings");
         SwingUtilities.invokeAndWait(() -> check(!recover()));
         Files.delete(profile.resolve("ibg.xml"));
         SwingUtilities.invokeAndWait(() -> {
+            choices.setSelectedIndex(0);
+            choices.addActionListener(event -> message.setText("A different confirmation"));
             check(recover());
-            try { Files.delete(backup); } catch (Exception failure) { throw new RuntimeException(failure); }
         });
-        SwingUtilities.invokeAndWait(() -> { check(clicks == 2); check(!recover()); });
-        Path outside = Files.writeString(root.resolveSibling("outside.xml"), "outside");
-        Files.createSymbolicLink(backup, outside);
-        SwingUtilities.invokeAndWait(() -> { check(!recover()); dialog.dispose(); });
-        System.out.println("PASS: selected backup recovery, preserved preferences, reset refusal, stale and missing files");
+        SwingUtilities.invokeAndWait(() -> {
+            check(clicks == 10 && yesClicks == 0); check(!recover()); dialog.dispose();
+        });
+        System.out.println("PASS: reset defaults, unchecked, No; stale dialogs and callbacks rejected");
     }
 }

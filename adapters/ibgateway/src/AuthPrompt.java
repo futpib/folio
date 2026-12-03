@@ -285,40 +285,51 @@ final class AuthPrompt {
             || !plain(checkboxes.get(0).getText()).equals("Don't display this message again.")) return null;
         if (identity.stream().anyMatch(c -> c instanceof AbstractButton
             && !(c instanceof JButton) && !(c instanceof JCheckBox))) return null;
-        Action yes = null;
-        boolean no = false;
+        Action no = null;
+        boolean yes = false;
         for (Action action : actions) {
-            if (!(action.control() instanceof JButton) || action.href() != null) return null;
-            if (action.label().equals("Yes") && yes == null) yes = action;
-            else if (action.label().equals("No") && !no) no = true;
+            if (!(action.control() instanceof JButton) || action.href() != null
+                || !action.control().isEnabled()) return null;
+            if (action.label().equals("No") && no == null) no = action;
+            else if (action.label().equals("Yes") && !yes) yes = true;
             else return null;
         }
-        if (!no || yes == null || !yes.control().isEnabled()) return null;
+        if (!yes || no == null || !checkboxes.get(0).isEnabled()) return null;
         String prefix = "We are having trouble loading your settings, they may be corrupted. File does not exist ";
         String suffix = " Would you like to try recovering them from the backup settings below?";
         if (!message.startsWith(prefix) || !message.endsWith(suffix)) return null;
         JComboBox<?> backups = selections.get(0);
-        if (!backups.isEnabled() || backups.getSelectedItem() == null) return null;
-        String name = String.valueOf(backups.getSelectedItem());
-        // Never select another item, reset defaults, or suppress later warnings.
-        if (!name.matches("ibg\\.[A-Za-z0-9_-]+\\.xml")) return null;
+        if (!backups.isEnabled() || backups.getItemCount() == 0
+            || !String.valueOf(backups.getItemAt(backups.getItemCount() - 1)).equals("Reset Default Settings")) return null;
+        for (int i = 0; i < backups.getItemCount() - 1; i++)
+            if (!String.valueOf(backups.getItemAt(i)).matches("ibg\\.[A-Za-z0-9_-]+\\.xml")) return null;
         try {
             Path missing = Path.of(message.substring(prefix.length(), message.length() - suffix.length()));
             if (!missing.isAbsolute() || !missing.equals(missing.normalize())
                 || !missing.getFileName().toString().equals("ibg.xml")
                 || Files.exists(missing, LinkOption.NOFOLLOW_LINKS)) return null;
             Path parent = missing.getParent().toRealPath();
-            if (!parent.startsWith(settingsDirectory.toRealPath())
-                || !Files.isRegularFile(parent.resolve(name), LinkOption.NOFOLLOW_LINKS)) return null;
+            if (!parent.startsWith(settingsDirectory.toRealPath())) return null;
         } catch (IOException | InvalidPathException ignored) { return null; }
-        return yes;
+        return no;
     }
 
     boolean recoverSettings(ApiConfiguration configuration, Window login, Path settingsDirectory) {
         Action action = settingsRecovery(settingsDirectory);
         if (action == null || !current(configuration, login)) return false;
         SwingUtilities.invokeLater(() -> {
-            if (current(configuration, login) && settingsRecovery(settingsDirectory) != null) action.click();
+            if (!current(configuration, login) || settingsRecovery(settingsDirectory) == null) return;
+            JComboBox<?> backups = selections.get(0);
+            backups.setSelectedIndex(backups.getItemCount() - 1);
+            AuthPrompt updated = new AuthPrompt(window);
+            if (!identity.equals(updated.identity) || !message.equals(updated.message)
+                || !updated.current(configuration, login) || updated.settingsRecovery(settingsDirectory) == null) return;
+            if (checkboxes.get(0).isSelected()) checkboxes.get(0).doClick();
+            updated = new AuthPrompt(window);
+            // Selection callbacks may replace the dialog or its controls; never click a stale action.
+            if (identity.equals(updated.identity) && message.equals(updated.message)
+                && updated.current(configuration, login) && updated.settingsRecovery(settingsDirectory) != null
+                && backups.getSelectedIndex() == backups.getItemCount() - 1 && !checkboxes.get(0).isSelected()) action.click();
         });
         return true;
     }

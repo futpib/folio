@@ -176,19 +176,34 @@ class GatewayService:
                 status = await self.request("start")
                 if status is None and not await self.listening():
                     status = await self.start()
-                deadline = time.monotonic() + self.options.startup_timeout_seconds
+                # Login belongs to the independent supervisor, never to a read's
+                # connection lock. Only allow a short API reconnect once ready.
+                deadline = time.monotonic() + min(self.tws.connect_timeout_seconds, 2)
                 while True:
                     if status and status.get("error"):
                         error = status["error"]
-                        kind = LoginRequired if error["code"] == "login_required" else GatewayFailed
-                        raise kind(error["detail"])
+                        if error["code"] == "login_required":
+                            raise LoginRequired("IBKR is not authenticated. " + error["detail"])
+                        raise GatewayFailed(error["detail"])
+                    if status is not None and not status["ready"]:
+                        raise LoginRequired(
+                            "IBKR is not authenticated yet. Complete IB Gateway sign-in through "
+                            "Zond on the Folio machine and approve IBKR Mobile if prompted, "
+                            "then retry. Gateway startup and login continue in the background. "
+                            f"Check progress with 'folio logs {self.connection.id}'."
+                        )
                     if connected() and (status is None or status.get("ready")):
                         emit("gateway_connected", managed=status is not None)
                         return
                     if time.monotonic() >= deadline:
+                        if status is not None:
+                            raise GatewayFailed(
+                                "IB Gateway is ready but its TWS API connection is unavailable; "
+                                "retry after it reconnects."
+                            )
                         raise LoginRequired(
-                            "IB Gateway did not become ready in time. "
-                            f"Check login progress with 'folio logs {self.connection.id}'."
+                            "IBKR is not authenticated or its TWS API is unavailable. "
+                            "Sign in to IB Gateway, enable its API, then retry."
                         )
                     await asyncio.sleep(0.1)
                     updated = await self.request("status")

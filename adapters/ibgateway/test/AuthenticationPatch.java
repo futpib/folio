@@ -94,13 +94,14 @@ public final class AuthenticationPatch {
                 panel.add(new JLabel("<html>We are having trouble loading your settings, they may be corrupted.<br>"
                     + "File does not exist " + profile.resolve("ibg.xml") + "<br>"
                     + "Would you like to try recovering them from the backup settings below?</html>"));
-                JComboBox<String> backups = new JComboBox<>(new String[]{"ibg.Fri.xml", "Reset Default Settings"});
+                JComboBox<String> backups = new JComboBox<>(new String[]{"ibg.Wed.xml", "ibg.Tue.xml", "ibg.Sat.xml", "ibg.Fri.xml", "Reset Default Settings"});
                 panel.add(backups);
-                JCheckBox suppress = new JCheckBox("Don't display this message again."); panel.add(suppress);
-                JButton yes = new JButton("Yes"); panel.add(yes); panel.add(new JButton("No"));
-                yes.addActionListener(event -> {
+                JCheckBox suppress = new JCheckBox("Don't display this message again.", true); panel.add(suppress);
+                JButton yes = new JButton("Yes"), no = new JButton("No"); panel.add(yes); panel.add(no);
+                yes.addActionListener(event -> failed(new IllegalStateException("backup recovery was selected")));
+                no.addActionListener(event -> {
                     try {
-                        if (backups.getSelectedIndex() != 0 || suppress.isSelected())
+                        if (backups.getSelectedIndex() != 4 || suppress.isSelected())
                             throw new IllegalStateException("unexpected recovery choice");
                         mark("settings-recovered"); dialog.dispose();
                     } catch (Exception failure) { failed(failure); }

@@ -177,10 +177,16 @@ startup_timeout_seconds = 300
 ```
 
 The first live API operation or sync starts Gateway if its API socket is absent.
-Folio waits for the authenticated TWS API connection, including its client ID;
-for a Gateway it launches, it also waits for the launcher to save and verify
-the API port, read-only access and localhost restrictions. An open TCP port
-alone is not readiness. Concurrent reads share the process.
+While Gateway is starting or waiting for authentication, reads fail promptly with
+`login_required` and **IBKR is not authenticated yet**. Sign in through Zond on
+the Folio machine, approve IBKR Mobile if requested, then retry the read. The
+background supervisor keeps the login running after the read returns;
+`startup_timeout_seconds` bounds that background attempt, not each read.
+Successful reads require the authenticated TWS API connection, including its
+client ID, and the launcher's saved and verified API port, read-only access and
+localhost restrictions. An open TCP port alone is not readiness. An already-ready
+Gateway gets at most two seconds for the API connection to reconnect. Concurrent
+reads share the process without queuing behind interactive login.
 Cached reads, health/status checks and daemon startup do not launch Gateway.
 Existing running Gateway/TWS sessions are reused and left running when Folio
 stops. On Linux with a systemd user manager, Folio starts its managed Gateway in
@@ -207,6 +213,10 @@ The standard "Enter Mobile Authenticator app code" prompt asks only for the code
 submitting the form presses Gateway's `OK` button. Rejecting the form cancels sign-in.
 Checkboxes show their current state for review. Changing a checkbox or dropdown
 opens a fresh form before any button is pressed.
+The known missing-`ibg.xml` recovery dialog in the managed settings directory is
+handled automatically once per Gateway process: select **Reset Default Settings**,
+leave **Don't display this message again** unchecked, and press **No**. Unknown
+or recurring recovery prompts still go to review.
 The known English "Unrecognized Username or Password" error is acknowledged
 automatically when its sole button is `OK`. Folio then requests both credentials
 again, without reusing rejected values from `.env.local` during that Gateway

@@ -19,6 +19,7 @@ FIELDS = {
     "bog": ("username", "password"),
     "wolt": ("username", "email", "password"),
     "ibkr": ("username", "password"),
+    "ibkr-flex": ("token",),
 }
 
 
@@ -31,7 +32,7 @@ def credential_path(path: Path | None = None) -> Path:
 
 
 def read_credentials(provider: str, path: Path | None = None) -> dict[str, str]:
-    names = {f"{provider}_{field}".upper(): field for field in FIELDS[provider]}
+    names = {f"{provider}_{field}".upper().replace("-", "_"): field for field in FIELDS[provider]}
     try:
         with credential_path(path).open(encoding="utf-8") as stream:
             content = stream.read(65537)

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -51,7 +51,11 @@ async def worker(store: Store, connection: Connection, connector, broker=None, *
 
 async def run_job(store, connection, connector, broker, job, log):
     try:
-        result = await connector.sync(job["since"])
+        result = (
+            await connector.sync_cash(job["since"], job["until"])
+            if job.get("until") is not None
+            else await connector.sync(job["since"])
+        )
         store.finish(job, result, connection.min_sync_seconds)
         log.emit(
             "job_completed",
@@ -180,6 +184,11 @@ def create_app(settings: Settings, *, connectors=None) -> FastAPI:
                 else "env/browser",
                 "browser_support": "experimental" if c.provider in {"bog", "wolt"} else None,
                 **(
+                    {"flex": {"history_days": c.flex.history_days, "authentication": "local-token"}}
+                    if c.flex
+                    else {}
+                ),
+                **(
                     {
                         "api_support": "binance-rest",
                         "markets": c.binance.markets,
@@ -203,8 +212,17 @@ def create_app(settings: Settings, *, connectors=None) -> FastAPI:
 
     @app.post("/v1/connections/{name}/sync", status_code=202)
     async def sync(name: str, request: SyncRequest):
-        connection(name)
-        return store.queue(name, None)
+        selected = connection(name)
+        if request.since is not None and selected.flex is None:
+            raise HTTPException(400, "Date-bounded sync requires IBKR Flex cash history")
+        try:
+            return store.queue(
+                name,
+                request.since.isoformat() if request.since else None,
+                request.until.isoformat() if request.until else None,
+            )
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
 
     @app.get("/v1/connections/{name}/history")
     async def history(name: str, account: str | None = None):
@@ -340,11 +358,14 @@ def create_app(settings: Settings, *, connectors=None) -> FastAPI:
         limit: Annotated[int, Query(ge=1, le=1000)] = 100,
         offset: Annotated[int, Query(ge=0)] = 0,
         account: str | None = None,
+        direction: Literal["deposit", "withdrawal", "other"] | None = None,
     ):
         if resource not in connection(name).resources:
             raise HTTPException(404, "resource is not supported by this connection")
         try:
-            return store.read(name, resource, utc(since), limit, offset, account)
+            return store.read(
+                name, resource, utc(since), limit, offset, account, direction=direction
+            )
         except ValueError as error:
             raise HTTPException(400, str(error)) from error
 

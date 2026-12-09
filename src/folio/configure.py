@@ -52,6 +52,10 @@ def add_commands(sub):
     )
     setup.add_argument("--gateway-settings-dir", type=Path, help="IB Gateway session directory")
     setup.add_argument("--gateway-home", type=Path, help="ib-tws installation directory")
+    setup.add_argument(
+        "--flex-query-id", help="enable IBKR cash history using an Activity Flex query"
+    )
+    setup.add_argument("--flex-history-days", type=int, help="IBKR Flex sync lookback, 1-365 days")
     setup.add_argument("--browser-auth", choices=["zond", "browser"])
     setup.add_argument("--min-sync-seconds", type=int)
     setup.add_argument("--max-pages", type=int)
@@ -81,7 +85,7 @@ def add_commands(sub):
     credentials = sub.add_parser(
         "credentials", help="securely edit local credentials without CLI secrets"
     )
-    credentials.add_argument("provider", choices=sorted(RESOURCES))
+    credentials.add_argument("provider", choices=sorted(FIELDS))
     credentials.add_argument("--env-file", type=Path)
 
 
@@ -189,6 +193,8 @@ def candidate(args, path, original, *, interactive):
                 args.ibkr_gateway,
                 args.gateway_settings_dir,
                 args.gateway_home,
+                args.flex_query_id,
+                args.flex_history_days,
             )
         ):
             raise ValueError("IBKR configuration and Gateway options require the IBKR provider.")
@@ -204,6 +210,12 @@ def candidate(args, path, original, *, interactive):
             if value is not None:
                 entry[key] = value
         if provider == "ibkr":
+            for key, value in (
+                ("query_id", args.flex_query_id),
+                ("history_days", args.flex_history_days),
+            ):
+                if value is not None:
+                    table(entry, "flex")[key] = value
             value = args.ibkr_config or entry.get("ibkr_config") or legacy
             if args.ibkr_config is None and not Path(value).expanduser().is_absolute():
                 value = path.parent / value
@@ -293,6 +305,8 @@ def candidate(args, path, original, *, interactive):
             "ibkr_gateway",
             "gateway_settings_dir",
             "gateway_home",
+            "flex_query_id",
+            "flex_history_days",
             "browser_auth",
             "markets",
             "spot_symbols",
@@ -467,13 +481,17 @@ def credentials(args):
         original = path.read_text() if path.exists() else None
         existing = read_credentials(args.provider, path)
         lines = (original or "").splitlines()
-        print("Enter keeps the current value; '-' removes it so Zond can ask when needed.")
+        print(
+            "Enter keeps the current value; '-' removes it."
+            if args.provider == "ibkr-flex"
+            else "Enter keeps the current value; '-' removes it so Zond can ask when needed."
+        )
         if args.provider == "binance":
             print("Signing key setup is included in 'folio setup binance'.")
         for field in FIELDS[args.provider]:
             if field == "private_key":
                 continue
-            name = f"{args.provider}_{field}".upper()
+            name = f"{args.provider}_{field}".upper().replace("-", "_")
             prompt = f"{name} ({'configured' if field in existing else 'missing'}): "
             value = input(prompt) if field == "private_key_file" else getpass.getpass(prompt)
             if not value:
@@ -489,7 +507,8 @@ def credentials(args):
         if (path.read_text() if path.exists() else None) != original:
             raise ValueError("Credential file changed during editing; it was not overwritten.")
         private_write(path, "\n".join(lines) + "\n")
-    print(f"Credentials saved privately in {path}. Missing values still use Zond.")
+    suffix = "" if args.provider == "ibkr-flex" else " Missing values still use Zond."
+    print(f"Credentials saved privately in {path}.{suffix}")
 
 
 def binance_setup(connection, *, create):
@@ -604,6 +623,8 @@ def run(args):
                 raise ValueError(str(error)) from None
         if name:
             connection = settings.connection(name)
+            if connection.flex:
+                print("Flex token: folio credentials ibkr-flex (on this machine)")
             if connection.provider != "ibkr" or connection.gateway is not None:
                 print(
                     f"Credentials: folio credentials {connection.provider} "

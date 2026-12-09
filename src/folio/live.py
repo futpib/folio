@@ -60,6 +60,7 @@ class LiveReadRequest(OptionFilters):
     cursor: str | None = Field(default=None, max_length=4096)
     account_mode: AccountMode = "auto"
     duration: str | None = Field(default=None, pattern=r"^[1-9][0-9]* [DWMY]$", max_length=32)
+    direction: Literal["deposit", "withdrawal", "other"] | None = None
 
     @model_validator(mode="after")
     def validate_range(self):
@@ -113,6 +114,8 @@ def page(result, body, items, *, next_cursor=None, limit=None, **scope):
 async def read_live(connector, connection, resource, spec, *, mode_hint=None):
     if resource not in connection.live_resources:
         raise ValueError("resource is not supported by this connection")
+    if spec.direction is not None and resource != "cash-transactions":
+        raise ValueError("--direction requires IBKR cash-transactions")
     option_filters = spec.model_dump(
         mode="json", include=set(OptionFilters.model_fields), exclude_none=True
     )
@@ -149,6 +152,10 @@ async def ibkr_read(connector, resource, spec, filters):
         raise ValueError("market, from-id, page and account-mode are Binance filters")
     if spec.limit != 100:
         raise ValueError("IBKR reads do not expose a provider page-size filter")
+    if resource == "cash-transactions":
+        if spec.symbol or filters or spec.duration or spec.cursor:
+            raise ValueError("IBKR cash history accepts only --since, --until and --direction")
+        return await connector.flex.read(spec)
     if spec.symbol and (len(spec.symbol) > 32 or not spec.symbol.strip()):
         raise ValueError("IBKR symbols must contain 1-32 characters")
     if resource == "volatility-history":

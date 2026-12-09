@@ -59,6 +59,11 @@ def main():
     read.add_argument("connection")
     read.add_argument("resource")
     read.add_argument("--since")
+    read.add_argument(
+        "--direction",
+        choices=["deposit", "withdrawal", "other"],
+        help="filter IBKR cash transactions",
+    )
     read.add_argument("--limit", type=int, default=100)
     read.add_argument("--offset", type=int, default=0)
     read.add_argument("--account", help="select an archived account from 'folio history'")
@@ -131,6 +136,8 @@ def main():
     read.add_argument("--verbose", action="store_true", help="show live request metadata on stderr")
     sync = sub.add_parser("sync", help="queue a sync and follow it until completion")
     sync.add_argument("connection")
+    sync.add_argument("--since", help="IBKR Flex backfill start date (inclusive)")
+    sync.add_argument("--until", help="IBKR Flex backfill end date (exclusive), at most 365 days")
     sync.add_argument("--detach", action="store_true")
     sync.add_argument("--verbose", action="store_true", help="show each provider request on stderr")
     call = sub.add_parser("call", help="make one live adapter call for a smoke test")
@@ -293,6 +300,7 @@ def main():
                         cursor=args.cursor,
                         account_mode=args.account_mode,
                         duration=args.duration,
+                        direction=args.direction,
                         **option_filters,
                     )
                     response = client.get(
@@ -339,13 +347,22 @@ def main():
                             "limit": args.limit,
                             "offset": args.offset,
                             "account": args.account,
+                            "direction": args.direction,
                         }.items()
                         if v is not None
                     },
                 )
             elif args.command == "sync":
+                from .models import SyncRequest
+
                 connection = settings.connection(args.connection)
-                response = client.post(f"/v1/connections/{connection.id}/sync", json={})
+                spec = SyncRequest(since=args.since, until=args.until)
+                if spec.since is not None and connection.flex is None:
+                    parser.error("date-bounded sync requires IBKR Flex cash history")
+                response = client.post(
+                    f"/v1/connections/{connection.id}/sync",
+                    json=spec.model_dump(mode="json", exclude_none=True),
+                )
             else:
                 # Never interpolate arbitrary path segments into a request.
                 from uuid import UUID

@@ -8,6 +8,7 @@ import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -93,6 +94,8 @@ class Store:
                 db.execute("ALTER TABLE jobs ADD COLUMN complete INTEGER")
             if "warnings" not in columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN warnings TEXT NOT NULL DEFAULT '[]'")
+            if "until" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN until TEXT")
 
     @contextmanager
     def db(self):
@@ -115,6 +118,10 @@ class Store:
                 json.dumps(
                     [revision, connection.gateway.mode, str(connection.gateway.settings_dir)]
                 ).encode()
+            ).hexdigest()
+        if revision is not None and connection.flex is not None:
+            revision = hashlib.sha256(
+                json.dumps([revision, connection.flex.query_id]).encode()
             ).hexdigest()
         with self.db() as db:
             existing = db.execute(
@@ -207,7 +214,7 @@ class Store:
         items = [{**dict(row), "fields": json.loads(row["fields"])} for row in result]
         return {"items": items, "next_after": items[-1]["id"] if items else after}
 
-    def queue(self, connection: str, since: str | None) -> dict[str, Any]:
+    def queue(self, connection: str, since: str | None, until: str | None = None) -> dict[str, Any]:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
@@ -215,11 +222,16 @@ class Store:
                 (connection,),
             ).fetchone()
             if row:
+                if (row["since"], row["until"]) != (since, until):
+                    raise ValueError(
+                        "A sync with a different date range is already queued or running."
+                    )
                 return self.job_value(row)
             ident = str(uuid.uuid4())
             db.execute(
-                "INSERT INTO jobs(id,connection,state,created,since) VALUES (?,?,'queued',?,?)",
-                (ident, connection, time.time(), since),
+                "INSERT INTO jobs(id,connection,state,created,since,until) "
+                "VALUES (?,?,'queued',?,?,?)",
+                (ident, connection, time.time(), since, until),
             )
             return self.job_value(db.execute("SELECT * FROM jobs WHERE id=?", (ident,)).fetchone())
 
@@ -440,9 +452,20 @@ class Store:
         limit: int,
         offset: int,
         account: str | None = None,
+        *,
+        direction: str | None = None,
     ):
         from .history import Archive
 
+        if direction is not None and (
+            resource != "cash-transactions" or direction not in {"deposit", "withdrawal", "other"}
+        ):
+            raise ValueError("--direction requires IBKR cash-transactions")
+        if resource == "cash-transactions" and since is not None:
+            # Flex timestamps have no timezone; calendar dates use the report's local time.
+            if datetime.fromisoformat(since).time().isoformat() != "00:00:00":
+                raise ValueError("IBKR cash history --since must be a whole date (YYYY-MM-DD)")
+            since = since[:10]
         archived = Archive(self, connection).read(resource, since, limit, offset, account)
         if archived is not None:
             with self.db() as db:
@@ -471,9 +494,10 @@ class Store:
             rows = db.execute(
                 """SELECT * FROM records WHERE connection=? AND resource=?
                 AND (? IS NULL OR occurred_at IS NULL OR occurred_at >= ?)
+                AND (? IS NULL OR json_extract(data,'$.direction') = ?)
                 ORDER BY COALESCE(occurred_at,''), id
                 LIMIT ? OFFSET ?""",
-                (connection, resource, since, since, limit + 1, offset),
+                (connection, resource, since, since, direction, direction, limit + 1, offset),
             ).fetchall()
             return {
                 "connection": connection,

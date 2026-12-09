@@ -21,7 +21,8 @@ remain supported.
 - **IBKR:** collected accounts, account-summary values, and positions; live held-option
   quotes, chain discovery and chain quotes through [`folio read`](#ibkr-options),
   including IV and Greeks. All existing live contract, quote, option, and historical-bar
-  endpoints remain available.
+  endpoints remain available. Optional [Flex cash history](#ibkr-cash-history-flex)
+  collects deposits, withdrawals and other cash transactions without a Gateway login.
 - **Binance:** Spot balances and per-symbol trades; USD-M and optional COIN-M
   Futures balances, open positions, trades, and income including funding fees,
   commissions and realized P&L. Uses signed REST API reads with Ed25519, RSA or HMAC credentials
@@ -373,11 +374,14 @@ WOLT_USERNAME=
 WOLT_PASSWORD=
 IBKR_USERNAME=
 IBKR_PASSWORD=
+IBKR_FLEX_TOKEN=
 ```
 
 Fill in the values you want to keep locally; leave the others blank or omit them.
 If the file is absent and login requires credentials, Folio uses Zond.
 If only some required values are present, Zond asks **only for the missing fields**.
+The optional Flex reporting token is local-only; missing or expired tokens produce
+an error directing you to `folio credentials ibkr-flex`.
 Configure browser connections with
 `credential_adapter = true` and run `scripts/setup-folio.py --zond` for this fallback.
 IBKR uses its separate Gateway adapter. One-time codes remain interactive, and
@@ -985,6 +989,98 @@ option. Reads are not saved as account records, and broker errors are preserved.
 The [reusable Zond rule](ibkr-volatility-history.zond) takes only a symbol and
 lookback, for example `zondctl --host futpib-vm invoke folio-ibkr-volatility-history
 MSTR '6 M'`.
+
+## IBKR cash history (Flex)
+
+`cash-transactions` retrieves an Activity Flex report through IBKR's reporting
+service. Normal SWIFT/bank-wire deposits appear once credited and included in the
+report. Pending transfer status is available separately in Client Portal.
+The resource appears under both `resources` and `live_resources` when Flex is configured.
+
+In Client Portal, open **Performance & Reports → Flex Queries**:
+
+1. Create an **Activity Flex Query**, choose **XML**, and add **Cash Transactions**.
+2. Select **Detail** and the cash transaction types you want, including
+   **Deposits/Withdrawals**. Selecting all cash types also includes dividends,
+   interest and fees. Include **Account ID**, **Transaction ID**, **Date/Time**,
+   **Amount**, **Currency**, **Type**, **Description** and **Level of Detail**.
+   Report Date and Settle Date are preserved when supplied.
+3. Set the date format to `yyyyMMdd`, time format to `HHmmss`, and date/time
+   separator to `;`. Save the query and note its query ID.
+4. Enable **Flex Web Service**, generate a token with a suitable expiry, and save
+   it privately on the Folio host using `folio credentials ibkr-flex`.
+
+For an existing IBKR connection:
+
+```sh
+uv run folio setup ibkr --yes --flex-query-id 123456 --flex-history-days 365
+uv run folio credentials ibkr-flex
+uv run folio read ibkr cash-transactions --live
+uv run folio read ibkr cash-transactions --live --direction deposit \
+  --since 2026-01-01 --until 2026-12-01
+```
+
+Replace `123456` with your query ID. New connections also need the existing
+`--ibkr-config` exposure-policy configuration. The equivalent optional TOML is:
+
+```toml
+[connections.ibkr.flex]
+query_id = "123456"
+history_days = 365
+```
+
+The separate secret is `IBKR_FLEX_TOKEN` in the checkout's ignored `.env.local`.
+It is not accepted in TOML or command arguments, passed to Gateway, or requested
+through Zond. Flex uses the token directly; token renewal uses the same private
+credentials command. Gateway username/password credentials are unchanged.
+
+Live reads download one complete report, poll generation for a bounded time,
+and do not persist rows. `history_days` defaults to 365 and accepts 1–365.
+Explicit `--since` and `--until` must be supplied together as whole dates;
+the start is inclusive and the end exclusive, spanning at most 365 days.
+These are calendar dates in the report's time zone. Folio preserves unzoned
+transaction timestamps and does not invent UTC times. Other live pagination,
+symbol, market and option filters are rejected.
+
+Archive older periods through date-bounded sync, repeating for each desired
+period within IBKR's available retention. Leap years need two requests if the
+entire year would exceed 365 days:
+
+```sh
+uv run folio sync ibkr --since 2025-01-01 --until 2026-01-01
+uv run folio read ibkr cash-transactions --direction deposit
+uv run folio read ibkr cash-transactions --direction withdrawal --since 2025-06-01
+```
+
+Date-bounded sync only fetches cash history. Ordinary `folio sync ibkr` collects
+the configured Flex lookback as well as Gateway snapshots; if one source fails,
+the successful source is saved and the job reports a warning. A failed cash
+download leaves previously stored cash records intact. Cached reads use
+`--limit`/`--offset`, applying direction filters before pagination. Repeated
+reports upsert by account and transaction ID; older stored periods accumulate.
+Changes to the query ID or IBKR exposure policy invalidate the connection's
+cache, and a changed report account set clears data belonging to the previous set.
+
+Amounts remain decimal strings in their original currency. `direction=deposit`
+or `withdrawal` is assigned only to the report's Deposits/Withdrawals type, using
+the amount's sign; dividends and other cash activity have `direction=other`.
+Do not sum different currencies without choosing an explicit conversion method.
+Funding reversals follow the reported sign and description. Folio preserves
+the provider type and description rather than inferring a bank transfer status.
+
+Responses include actual per-account report dates, generation times and an opaque
+account key, retaining account allowlists and aliases from the IBKR exposure
+policy. Raw account IDs follow `expose_account_ids`. Enabling Flex is an explicit
+opt-in to cash history; TWS symbol and contract filters do not select cash activity.
+Only Cash Transactions are imported from the report. Missing sections, summary-only
+reports, malformed amounts and missing transaction IDs fail explicitly.
+`history_complete` and stored snapshot `complete` remain false: query selections,
+available retention and report dates limit coverage, even when downloading succeeded.
+`observed_at` is the retrieval time, not a claim that the statement is real-time.
+
+References: [Flex Web Service setup](https://www.ibkrguides.com/clientportal/performanceandstatements/flex3.htm),
+[Cash Transactions fields](https://www.ibkrguides.com/reportingreference/reportguide/cash%20transactionsfq.htm),
+and [Flex error codes](https://www.ibkrguides.com/complianceportal/flex3error.htm).
 
 ## IBKR executions
 

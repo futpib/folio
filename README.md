@@ -63,6 +63,21 @@ Use `folio read ibkr trades --live --symbol MSTR` for
 [execution prices and partial fills](docs/folio.md#ibkr-executions) visible to the
 connected TWS client.
 
+IBKR [Flex cash history](docs/folio.md#ibkr-cash-history-flex) adds deposits
+(including credited SWIFT wires), withdrawals and other reported cash activity:
+
+```sh
+uv run folio setup ibkr --yes --flex-query-id 123456
+uv run folio credentials ibkr-flex
+uv run folio read ibkr cash-transactions --live --direction deposit
+uv run folio sync ibkr --since 2025-01-01 --until 2026-01-01
+uv run folio read ibkr cash-transactions --direction deposit
+```
+
+Create the Activity Flex query in Client Portal first and replace `123456` with
+its query ID. Flex uses a separate local token and does not require Gateway login.
+Reports describe their own date coverage; they are not a lifetime-history guarantee.
+
 Binance setup creates an Ed25519 signing key for a fresh installation and prints
 the public key to paste into Binance's **Self-generated** API key form. It saves
 the private key in the ignored `.secrets/` directory and registers it in

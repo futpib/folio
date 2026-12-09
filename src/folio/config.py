@@ -125,6 +125,24 @@ class BinanceSettings:
         )
 
 
+@dataclass(frozen=True)
+class FlexSettings:
+    query_id: str
+    history_days: int = 365
+
+    @classmethod
+    def load(cls, data):
+        if not isinstance(data, dict) or data.keys() - {"query_id", "history_days"}:
+            raise ConfigError("unknown IBKR Flex settings; keep the token in .env.local")
+        query = data.get("query_id")
+        if not isinstance(query, str) or not re.fullmatch(r"[0-9]{1,32}", query):
+            raise ConfigError("flex.query_id must be a numeric string")
+        days = data.get("history_days", 365)
+        if type(days) is not int or not 1 <= days <= 365:
+            raise ConfigError("flex.history_days must be between 1 and 365")
+        return cls(query, days)
+
+
 def default_config() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "folio/config.toml"
 
@@ -143,10 +161,11 @@ class Connection:
     max_pages: int = 100
     binance: BinanceSettings | None = None
     gateway: GatewaySettings | None = None
+    flex: FlexSettings | None = None
 
     @property
     def resources(self) -> tuple[str, ...]:
-        return RESOURCES[self.provider]
+        return (*RESOURCES[self.provider], *(("cash-transactions",) if self.flex else ()))
 
     @property
     def live_resources(self) -> tuple[str, ...]:
@@ -211,6 +230,7 @@ class Settings:
                 "max_pages",
                 "binance",
                 "gateway",
+                "flex",
             }:
                 raise ConfigError(f"unknown configuration for connection {name}")
             provider = item.get("provider")
@@ -220,6 +240,9 @@ class Settings:
                 raise ConfigError("binance settings require the Binance provider")
             if "gateway" in item and provider != "ibkr":
                 raise ConfigError("gateway settings require the IBKR provider")
+            if "flex" in item and provider != "ibkr":
+                raise ConfigError("flex settings require the IBKR provider")
+            flex = FlexSettings.load(item["flex"]) if "flex" in item else None
             gateway = GatewaySettings.load(item["gateway"], path) if "gateway" in item else None
             binance = (
                 BinanceSettings.load(item.get("binance", {})) if provider == "binance" else None
@@ -256,6 +279,7 @@ class Settings:
                     item.get("max_pages", 100),
                     binance,
                     gateway,
+                    flex,
                 )
             )
         managed_ports, managed_settings = set(), set()

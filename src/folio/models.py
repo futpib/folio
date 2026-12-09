@@ -1,14 +1,24 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class SyncRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    since: date | None = None
+    until: date | None = None
+
+    @model_validator(mode="after")
+    def date_range(self):
+        if bool(self.since) != bool(self.until):
+            raise ValueError("Flex backfills require both since and until")
+        if self.since and not 1 <= (self.until - self.since).days <= 365:
+            raise ValueError("Flex backfills cover 1-365 days; until is exclusive")
+        return self
 
 
 class Record(BaseModel):

@@ -1042,6 +1042,19 @@ These are calendar dates in the report's time zone. Folio preserves unzoned
 transaction timestamps and does not invent UTC times. Other live pagination,
 symbol, market and option filters are rejected.
 
+The [reusable Zond rule](ibkr-cash-history.zond) reads a complete cash report for
+an explicit date range, including deposits and withdrawals:
+
+```sh
+zondctl --host futpib-vm propose-rule --file docs/ibkr-cash-history.zond
+zondctl --host futpib-vm invoke folio-ibkr-cash-history 2025-01-01 2026-01-01
+```
+
+The receiver must approve the rule, and Flex must already be configured there.
+The end date is exclusive and each range must span at most 365 days. Repeat for
+earlier periods within IBKR's available retention; a successful report does not
+establish lifetime funding coverage.
+
 Archive older periods through date-bounded sync, repeating for each desired
 period within IBKR's available retention. Leap years need two requests if the
 entire year would exceed 365 days:

@@ -1,0 +1,5 @@
+type date = text(pattern='[0-9]{4}-[0-9]{2}-[0-9]{2}', minimum_bytes_inclusive=10, maximum_bytes_exclusive=11)
+
+rule folio-ibkr-cash-history(since: date, until: date) {
+  run /usr/bin/uv run --no-sync --frozen --directory "~/code/folio" folio read ibkr cash-transactions --live --since "${since}" --until "${until}" --verbose
+}

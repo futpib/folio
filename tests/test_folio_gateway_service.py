@@ -14,6 +14,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from zond_admin import admin_request
 
 from folio.config import Settings
 from folio.configure import recipient_config
@@ -130,7 +131,9 @@ startup_timeout_seconds = 30
     try:
         yield config, client, launch, restart, unit, gateway_unit
     finally:
-        control("stop", unit, gateway_unit)
+        # The transient Gateway unit may already have been collected.
+        control("stop", unit)
+        control("stop", gateway_unit)
         client.close()
 
 
@@ -284,14 +287,7 @@ def test_pending_login_and_followup_survive_folio_restart(service):
     zond_config.chmod(0o600)
 
     def request(body):
-        with socket.socket(socket.AF_UNIX) as sock:
-            sock.settimeout(5)
-            sock.connect(str(config.parent / "run/admin.sock"))
-            stream = sock.makefile("rb")
-            sock.sendall(b'{"handshake":1,"protocols":[2],"capabilities":[]}\n')
-            assert json.loads(stream.readline())["protocol"] == 2
-            sock.sendall((json.dumps({"version": 1, "id": 1, "body": body}) + "\n").encode())
-            return json.loads(stream.readline())["body"]
+        return admin_request(config.parent / "run", body)
 
     def pending():
         return request({"method": "pending"})["interactions"]

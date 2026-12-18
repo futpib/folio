@@ -19,6 +19,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from ibkr_gateway_fixture import command
+from zond_admin import admin_request
 
 from folio.config import Settings
 from folio.configure import recipient_config
@@ -466,14 +467,7 @@ def test_real_zond_login_decline_retry_missing_fields_and_cleanup(configured, fo
     zond_config.chmod(0o600)
 
     def request(body):
-        with socket.socket(socket.AF_UNIX) as sock:
-            sock.settimeout(5)
-            sock.connect(str(config.parent / "run/admin.sock"))
-            stream = sock.makefile("rb")
-            sock.sendall(b'{"handshake":1,"protocols":[2],"capabilities":[]}\n')
-            assert json.loads(stream.readline())["protocol"] == 2
-            sock.sendall((json.dumps({"version": 1, "id": 1, "body": body}) + "\n").encode())
-            return json.loads(stream.readline())["body"]
+        return admin_request(config.parent / "run", body)
 
     with config.with_name("zond.log").open("w+") as log:
         daemon = subprocess.Popen(

@@ -3,11 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import socket
 import subprocess
 import time
 
 import pytest
+from zond_admin import admin_request
 
 from folio.broker import ServiceBroker, identity_path, provision_identity, read_identity
 from folio.config import Settings
@@ -79,14 +79,7 @@ def real_broker(tmp_path):
         raise AssertionError("Zond credential socket did not become ready")
 
     def request(body):
-        with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(5)
-            client.connect(str(tmp_path / "run/admin.sock"))
-            stream = client.makefile("rb")
-            client.sendall(b'{"handshake":1,"protocols":[2],"capabilities":[]}\n')
-            assert json.loads(stream.readline())["protocol"] == 2
-            client.sendall((json.dumps({"version": 1, "id": 1, "body": body}) + "\n").encode())
-            return json.loads(stream.readline())["body"]
+        return admin_request(tmp_path / "run", body)
 
     process = start()
     try:

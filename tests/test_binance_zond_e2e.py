@@ -13,6 +13,7 @@ import pytest
 from binance_fixture import KEY, SECRET, order
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
+from zond_admin import admin_request
 
 from folio.broker import identity_path
 from folio.config import Settings
@@ -97,14 +98,7 @@ sync_interval_seconds = 0
         return json.loads(result.stdout)
 
     def request(body):
-        with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(5)
-            client.connect(str(tmp_path / "run/admin.sock"))
-            stream = client.makefile("rb")
-            client.sendall(b'{"handshake":1,"protocols":[2],"capabilities":[]}\n')
-            assert json.loads(stream.readline())["protocol"] == 2
-            client.sendall((json.dumps({"version": 1, "id": 1, "body": body}) + "\n").encode())
-            return json.loads(stream.readline())["body"]
+        return admin_request(tmp_path / "run", body)
 
     def wait(predicate):
         for _ in range(200):

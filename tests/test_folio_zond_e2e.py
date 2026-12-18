@@ -11,6 +11,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from zond_admin import admin_request
 
 from folio.config import Settings
 from folio.configure import recipient_config
@@ -61,11 +62,7 @@ min_sync_seconds = 1
     config.chmod(0o600)
 
     def request(body):
-        with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(5)
-            client.connect(str(tmp_path / "run/admin.sock"))
-            client.sendall((json.dumps({"version": 1, "id": 1, "body": body}) + "\n").encode())
-            return json.loads(client.makefile("rb").readline())["body"]
+        return admin_request(tmp_path / "run", body)
 
     def wait(predicate):
         for _ in range(300):

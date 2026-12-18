@@ -8,7 +8,6 @@ import json
 import os
 import pty
 import select
-import socket
 import subprocess
 import sys
 import termios
@@ -17,6 +16,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from zond_admin import admin_request
 
 from folio import credentials
 from folio import ibkr as ibkr_connector
@@ -183,14 +183,7 @@ reconnect_delay_seconds = 0.2
     gateway = connector.app.state.gateway._gateway
 
     def request(body):
-        with socket.socket(socket.AF_UNIX) as sock:
-            sock.settimeout(5)
-            sock.connect(str(base / "run/admin.sock"))
-            stream = sock.makefile("rb")
-            sock.sendall(b'{"handshake":1,"protocols":[2],"capabilities":[]}\n')
-            assert json.loads(stream.readline())["protocol"] == 2
-            sock.sendall((json.dumps({"version": 1, "id": 1, "body": body}) + "\n").encode())
-            return json.loads(stream.readline())["body"]
+        return admin_request(base / "run", body)
 
     def pending():
         return request({"method": "pending"})["interactions"]

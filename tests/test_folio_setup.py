@@ -49,6 +49,35 @@ def test_missing_chromium_keeps_default_toml_valid(tmp_path):
     assert "browser" not in tomllib.loads(source)
 
 
+def test_unavailable_dependencies_leave_old_cli_in_place(tmp_path, monkeypatch):
+    import re
+    import shutil
+    import subprocess
+    import sys
+
+    if not shutil.which("uv"):
+        pytest.skip("requires uv")
+    for name in ("pyproject.toml", "uv.lock", "README.md"):
+        shutil.copy(ROOT / name, tmp_path)
+    monkeypatch.setattr(setup, "ROOT", tmp_path)
+    monkeypatch.setenv("UV_PYTHON", sys.executable)
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "empty-cache"))
+    subprocess.run(["uv", "venv", ".venv"], cwd=tmp_path, check=True)
+    venv = tmp_path / ".venv"
+    cli = venv / "bin/folio"
+    cli.write_text("existing cli")
+    # Simulate a Python upgrade that makes uv replace the environment before downloading.
+    config = venv / "pyvenv.cfg"
+    config.write_text(
+        re.sub(r"(?m)^version_info = .*", "version_info = 3.10.0", config.read_text())
+    )
+    with pytest.raises(subprocess.CalledProcessError):
+        setup.sync_environment()
+    assert cli.read_text() == "existing cli"
+    assert "3.10.0" in config.read_text()
+
+
 def test_setup_preserves_a_concurrent_service_unit_edit(tmp_path, monkeypatch):
     import json
     import subprocess

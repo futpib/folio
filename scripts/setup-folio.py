@@ -63,6 +63,27 @@ def recipient_config(source: str, config: Path, connections: dict, settings=None
     return reconcile(source, config, connections, settings)
 
 
+def sync_environment():
+    target = ROOT / ".venv"
+    command = ["uv", "sync", "--locked", "--no-dev", "--inexact"]
+    env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(target)}
+    if (target / "bin/folio").exists():
+        check = subprocess.run(
+            [*command, "--check"], cwd=ROOT, env=env, capture_output=True, check=False
+        )
+        if check.returncode == 0:
+            return
+        # uv may remove the working CLI before fetching packages after a Python upgrade.
+        # Build the locked dependencies in a disposable environment first.
+        with tempfile.TemporaryDirectory(prefix="folio-dependencies-") as directory:
+            legacy.run(
+                *command,
+                cwd=ROOT,
+                env={**env, "UV_PROJECT_ENVIRONMENT": str(Path(directory) / ".venv")},
+            )
+    legacy.run(*command, cwd=ROOT, env=env)
+
+
 def main(argv=None, *, source=None, expected_original=..., recipient_builder=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -178,15 +199,7 @@ def main(argv=None, *, source=None, expected_original=..., recipient_builder=Non
         if args.zond
         else None
     )
-    legacy.run(
-        "uv",
-        "sync",
-        "--locked",
-        "--no-dev",
-        "--inexact",
-        cwd=ROOT,
-        env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(ROOT / ".venv")},
-    )
+    sync_environment()
     unit_source = render_unit(config)
     with tempfile.TemporaryDirectory(prefix="folio-setup-") as directory:
         staged = Path(directory)

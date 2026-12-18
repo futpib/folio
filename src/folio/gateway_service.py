@@ -187,9 +187,9 @@ class GatewayService:
                         raise GatewayFailed(error["detail"])
                     if status is not None and not status["ready"]:
                         raise LoginRequired(
-                            "IBKR is not authenticated yet. Complete IB Gateway sign-in through "
-                            "Zond on the Folio machine and approve IBKR Mobile if prompted, "
-                            "then retry. Gateway startup and login continue in the background. "
+                            "IBKR is not authenticated yet. Gateway startup and login continue "
+                            "in the background. If prompted, complete sign-in through Zond on "
+                            "the Folio machine or IBKR Mobile, then retry. "
                             f"Check progress with 'folio logs {self.connection.id}'."
                         )
                     if connected() and (status is None or status.get("ready")):
@@ -264,14 +264,24 @@ class Supervisor:
             request = json.loads(line)
             if not isinstance(request, dict) or request.get("method") not in {"start", "status"}:
                 return
-            if request.get("profile") == self.service.profile and request["method"] == "start":
-                state = self.status()
-                if (self.startup is None or self.startup.done()) and (
-                    not state["ready"] or state["error"]
-                ):
-                    self.error = None
-                    self.startup = asyncio.create_task(self.start())
-            writer.write(json.dumps(self.status()).encode() + b"\n")
+            state = self.status()
+            if (
+                request.get("profile") == self.service.profile
+                and request["method"] == "start"
+                and (self.startup is None or self.startup.done())
+                and not state["ready"]
+            ):
+                self.startup = asyncio.create_task(self.start())
+                # Only the read that starts a retry should see the previous failure.
+                if error := state["error"]:
+                    state["error"] = {
+                        "code": error["code"],
+                        "detail": (
+                            f"The previous Gateway attempt failed. {error['detail']} "
+                            "A new attempt has started in the background."
+                        ),
+                    }
+            writer.write(json.dumps(state).encode() + b"\n")
             await asyncio.wait_for(writer.drain(), 2)
         except (OSError, ValueError, TimeoutError):
             pass

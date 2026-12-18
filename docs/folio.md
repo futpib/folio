@@ -194,7 +194,10 @@ stops. On Linux with a systemd user manager, Folio starts its managed Gateway in
 the independent `folio-ibgateway-PORT.service` on the first live read. Restarting
 or stopping Folio leaves Gateway, its authenticated session and pending Zond
 login forms running; the next read reconnects. Failed or timed-out Gateway
-startup cleans up its process group and credential form, and another read retries.
+startup cleans up its process group and credential form. The first read after
+a failed attempt starts a retry and reports the previous error. For example,
+if Zond could not open the form, the retry explains the credential API failure.
+Check that Zond is running and the Folio recipient is registered.
 Cancelling a read does not cancel the shared Gateway login.
 
 To deliberately end a managed session, stop its service, for example

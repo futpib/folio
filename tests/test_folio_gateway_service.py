@@ -206,6 +206,43 @@ def test_failed_supervisor_startup_cleans_gateway_and_retries(service):
     assert len((directory / "launches").read_text().splitlines()) == 2
 
 
+def test_retry_reports_failed_zond_form_and_starts_a_fresh_login(service):
+    config, client, launch, *_ = service
+    config.write_text(
+        config.read_text().replace(
+            'provider = "ibkr"', 'provider = "ibkr"\ncredential_adapter = true'
+        )
+    )
+    credentials = config.parent / ".env.local"
+    original = credentials.read_text()
+    credentials.write_text("IBKR_USERNAME=fixture-user\n")
+    directory = config.parent / "gateway"
+    launch()
+    path = "/v1/connections/ibkr/live/positions"
+    assert client.get(path).json()["error"]["error_code"] == "login_required"
+    wait(lambda: (directory / "launches").exists())
+    pid = int((directory / "launches").read_text())
+    wait(lambda: not Path(f"/proc/{pid}").exists())
+
+    credentials.write_text(original)
+    hold = directory / "hold"
+    hold.touch()
+
+    def retry_error():
+        error = client.get(path).json()["error"]
+        return error if "previous" in error["detail"] else None
+
+    retry = wait(retry_error)
+    assert retry["error_code"] == "login_required"
+    assert "Zond credential API" in retry["detail"]
+    assert "fixture-user" not in retry["detail"]
+    wait(lambda: (directory / "submitted").exists())
+    assert "Zond credential API" not in client.get(path).json()["error"]["detail"]
+    hold.unlink()
+    assert read_ready(client).json()["ok"]
+    assert len((directory / "launches").read_text().splitlines()) == 2
+
+
 def test_unauthenticated_reads_fail_fast_while_login_continues(service):
     config, client, launch, *_ = service
     directory = config.parent / "gateway"

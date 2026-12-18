@@ -33,13 +33,13 @@ take over another session automatically. Dialog text travels only over the
 private input channel. Answers are applied only while the same window, controls
 and prompt remain present; changed/disappeared dialogs withdraw pending forms.
 Modal callbacks do not block the worker from servicing the next prompt.
-The known missing-`ibg.xml` recovery dialog inside the managed settings directory
-is handled once per Gateway process: select **Reset Default Settings**, clear
-**Don't display this message again**, and press **No**. The adapter rechecks the
-dialog after changing its controls. Unknown or recurring recovery dialogs still
-go to Zond review.
-Existing Folio installations must rerun `folio setup ibkr --yes` to register the
-new authentication field IDs, then restart `folio.service`.
+Once per sign-in, the adapter handles the known missing-`ibg.xml` dialog inside
+the managed settings directory, including Gateway's untitled Swing option pane.
+It selects **Reset Default Settings**, clears **Don't display this message
+again**, and presses **No**, rechecking the dialog after each change. Unknown
+dialogs and repeats during the same sign-in still go to Zond review.
+If upgrading from a credentials-only registration, rerun `folio setup ibkr --yes`
+to register the dialog fields, then restart `folio.service`.
 
 When Folio owns the launcher, login and API settings stages are recorded live in
 `journalctl --user -u folio.service -f` and `folio logs ibkr --follow`, including
@@ -67,11 +67,11 @@ are available for custom deployments.
 Requirements: the Arch `ib-tws` layout (default `/usr/share/ib-tws`), a JDK 17+
 for compilation, Python 3, `xvfb-run`, and `xauth`. The installed Gateway provides
 its JRE and Jackson libraries. The launcher rebuilds the bundled adapter at each
-Gateway start, so pulling changes and restarting `zondd.service` loads the latest
-source. Keep the JDK installed. Compilation needs no downloads; to build manually:
+Gateway start. A running Gateway keeps the adapter it started with, even across
+restarts of `folio.service`. Keep the JDK installed. To build manually, run
 
 ```sh
-cd ~/code/ibkr-tws-http
+cd ~/code/folio
 adapters/ibgateway/build.sh
 ```
 
@@ -182,8 +182,9 @@ before admitting managed Gateway requests.
 With `FOLIO_TEST_ZONDD` set, the interactive installed-Gateway case also tests
 consecutive Zond forms, repeated credential rejection and correction, explicit
 session takeover, withdrawal, and Gateway's original error acknowledgment,
-SMS-code controls, and single-step mobile authenticator submission. Authentication
-remains offline.
+SMS-code controls, and single-step mobile authenticator submission. It triggers
+Gateway's own settings recovery dialog on a second sign-in and checks that
+no review form appears. Authentication remains offline.
 The credential and failure-recovery steps run through a real `zondctl review`
 terminal, including hidden input. Additional Swing dialogs on the installed login
 screen exercise expired codes, throttling, lockout, password expiry, connection
@@ -236,7 +237,7 @@ agent** that replaces its login action. Android fills the original Swing control
 through the production adapter over SSH and Iroh. Dummy credentials are checked
 inside that action, and a test signal simulates accepting mobile authentication.
 The stub initializes Gateway's own offline session model, then opens its real
-post-login settings UI. The test bootstrap uses internal Gateway 10.52 classes
+post-login settings UI. The test bootstrap uses internal Gateway 10.54 classes
 and may need updating for another installed version; production automation uses
 Swing controls and does not depend on these internal classes.
 Both Gateway and the real HTTP server run in a private network namespace with

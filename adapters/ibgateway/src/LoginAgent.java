@@ -30,7 +30,6 @@ public final class LoginAgent {
     private static volatile AuthPrompt suppressedPrompt;
     private static boolean rejectedCredentials;
     private static String retryReason = "", retryMessage = "";
-    private static boolean recoveryAttempted;
     private static Path settingsDirectory;
     private static volatile String status = "starting";
     private static boolean diagnostics;
@@ -332,6 +331,7 @@ public final class LoginAgent {
         watchingStartup = true;
         setStatus("working");
         long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
+        boolean recoveryAttempted = false;
         AuthPrompt handled = null;
         AuthPrompt retryPrompt = null;
         String reason = "";

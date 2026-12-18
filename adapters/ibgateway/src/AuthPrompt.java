@@ -281,8 +281,13 @@ final class AuthPrompt {
         if (settingsDirectory == null || !supported() || !inputs.isEmpty()
             || selections.size() != 1 || checkboxes.size() != 1 || actions.size() != 2
             || !(window instanceof JDialog dialog)
-            || !java.util.Set.of("IB Gateway", "IBKR Gateway").contains(plain(dialog.getTitle()))
             || !plain(checkboxes.get(0).getText()).equals("Don't display this message again.")) return null;
+        // Gateway can put the choices in a JOptionPane with no native window title.
+        String title = plain(dialog.getTitle());
+        JComboBox<?> backups = selections.get(0);
+        if (title.isEmpty()) {
+            if (SwingUtilities.getAncestorOfClass(JOptionPane.class, backups) == null) return null;
+        } else if (!java.util.Set.of("IB Gateway", "IBKR Gateway").contains(title)) return null;
         if (identity.stream().anyMatch(c -> c instanceof AbstractButton
             && !(c instanceof JButton) && !(c instanceof JCheckBox))) return null;
         Action no = null;
@@ -298,7 +303,6 @@ final class AuthPrompt {
         String prefix = "We are having trouble loading your settings, they may be corrupted. File does not exist ";
         String suffix = " Would you like to try recovering them from the backup settings below?";
         if (!message.startsWith(prefix) || !message.endsWith(suffix)) return null;
-        JComboBox<?> backups = selections.get(0);
         if (!backups.isEnabled() || backups.getItemCount() == 0
             || !String.valueOf(backups.getItemAt(backups.getItemCount() - 1)).equals("Reset Default Settings")) return null;
         for (int i = 0; i < backups.getItemCount() - 1; i++)

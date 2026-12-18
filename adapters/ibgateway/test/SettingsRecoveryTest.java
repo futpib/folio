@@ -35,7 +35,7 @@ public final class SettingsRecoveryTest {
             suppress = new JCheckBox("Don't display this message again."); panel.add(suppress);
             yes = new JButton("Yes"); yes.addActionListener(event -> yesClicks++); panel.add(yes);
             no = new JButton("No"); no.addActionListener(event -> {
-                check(choices.getSelectedIndex() == 4 && !suppress.isSelected()); clicks++;
+                check("Reset Default Settings".equals(choices.getSelectedItem()) && !suppress.isSelected()); clicks++;
             }); panel.add(no); dialog.pack(); dialog.setVisible(true);
             check(!new AuthPrompt(dialog).recoverSettings(CONFIG, null, null));
             choices.setEnabled(false); check(!recover()); choices.setEnabled(true);
@@ -66,12 +66,28 @@ public final class SettingsRecoveryTest {
         SwingUtilities.invokeAndWait(() -> check(!recover()));
         Files.delete(profile.resolve("ibg.xml"));
         SwingUtilities.invokeAndWait(() -> {
+            // The prompt can show Gateway branding inside the pane with an empty dialog title.
+            dialog.setTitle(""); check(!recover());
+            panel.removeAll();
+            choices.setModel(new DefaultComboBoxModel<>(new String[]{"ibg.Wed.xml", "ibg.Mon.xml", "Reset Default Settings"}));
+            String warning = text(profile.resolve("ibg.xml"));
+            message.setText("IBKR Gateway");
+            JOptionPane pane = new JOptionPane(new Object[]{message, warning, choices}, JOptionPane.QUESTION_MESSAGE);
+            pane.setOptions(new Object[0]);
+            panel.add(pane); panel.add(suppress); panel.add(yes); panel.add(no); dialog.pack();
+            dialog.setTitle("Existing session detected"); check(!recover()); dialog.setTitle("");
+            AuthPrompt prompt = new AuthPrompt(dialog);
+            check(prompt.request.path("prompt").asText().startsWith("IBKR Gateway\n" + warning));
+            check(prompt.recoverSettings(CONFIG, null, root));
+        });
+        SwingUtilities.invokeAndWait(() -> {
+            check(clicks == 11 && yesClicks == 0);
             choices.setSelectedIndex(0);
             choices.addActionListener(event -> message.setText("A different confirmation"));
             check(recover());
         });
         SwingUtilities.invokeAndWait(() -> {
-            check(clicks == 10 && yesClicks == 0); check(!recover()); dialog.dispose();
+            check(clicks == 11 && yesClicks == 0); check(!recover()); dialog.dispose();
         });
         System.out.println("PASS: reset defaults, unchecked, No; stale dialogs and callbacks rejected");
     }

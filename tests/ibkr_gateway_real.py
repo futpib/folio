@@ -84,7 +84,7 @@ class ReviewTerminal:
             ), repr(shown)
             wait(lambda: not termios.tcgetattr(self.master)[3] & termios.ECHO, self.base)
             os.write(self.master, (value + "\n").encode())
-        self.read_until("credential_answered")
+        self.read_until("credential_answered" if self.legacy_review else "Answered challenge:")
 
     def close(self):
         self.process.terminate()
@@ -238,7 +238,7 @@ reconnect_delay_seconds = 0.2
             form = wait(pending, base)[0]
             assert [field["id"] for field in form["fields"]] == ["username", "password"]
             assert "IBKR rejected" in form["prompt"]
-            assert "Passwords are case sensitive" in form["prompt"]
+            assert "passwords are case sensitive" in form["prompt"]
             assert "Previous Gateway message" in form["prompt"]
             assert "Answers are not saved to .env.local" in form["prompt"]
             assert not (base / "submitted").exists(), "rejected credentials were resubmitted"
@@ -432,7 +432,25 @@ reconnect_delay_seconds = 0.2
             # The TWS reconnect loop may replace its client while Gateway handles a modal.
             connected = future.result(timeout=30)
             assert gateway.process.ready and gateway.status().connected
+        assert client.portal.call(gateway._connected_client) is connected
+        if interactive:
+            # A new sign-in can need recovery even when the Gateway process is reused.
+            (base / "reauth").touch()
+            form = wait(pending, base)[0]
+            assert [field["id"] for field in form["fields"]] == ["username", "password"]
+            answer(form, {"username": "test-user", "password": "test-gateway-password"})
+            wait(lambda: (base / "submitted").exists(), base)
+            (base / "settings-recovered").unlink()
+        (base / "show-native-recovery").touch()
+        wait(lambda: (base / "settings-recovered").exists() or (interactive and pending()), base)
+        if interactive:
+            assert not pending(), "Gateway recovery must not require review on the next login"
+            (base / "accept-mfa").touch()
+        # Check reuse within each ready session, since the modal can force a TWS reconnect.
+        connected = client.portal.start_task_soon(gateway._connected_client).result(timeout=30)
+        assert gateway.process.ready and gateway.status().connected
         logs = json.dumps(client.get("/v1/connections/ibkr/logs").json()["items"])
+        assert "ibg.xml" not in logs and "ibg.Wed.xml" not in logs
         assert "test-gateway-password" not in logs and "test-user" not in logs
         assert "654321" not in logs and "sign out" not in logs
         assert "246810" not in logs

@@ -201,8 +201,9 @@ Check that Zond is running and the Folio recipient is registered.
 Cancelling a read does not cancel the shared Gateway login.
 
 To deliberately end a managed session, stop its service, for example
-`systemctl --user stop folio-ibgateway-4001.service`. A later live read starts it
-again. A changed Gateway mode, settings directory or credential routing requires
+`systemctl --user stop folio-ibgateway-4001.service`. A later live read rebuilds
+the adapter from the installed Folio checkout and starts Gateway again.
+A changed Gateway mode, settings directory or credential routing requires
 this explicit stop before Folio will reuse the port. The first upgrade from the
 older Folio-owned process still ends that old process when Folio restarts.
 
@@ -217,10 +218,11 @@ The standard "Enter Mobile Authenticator app code" prompt asks only for the code
 submitting the form presses Gateway's `OK` button. Rejecting the form cancels sign-in.
 Checkboxes show their current state for review. Changing a checkbox or dropdown
 opens a fresh form before any button is pressed.
-The known missing-`ibg.xml` recovery dialog in the managed settings directory is
-handled automatically once per Gateway process: select **Reset Default Settings**,
-leave **Don't display this message again** unchecked, and press **No**. Unknown
-or recurring recovery prompts still go to review.
+Once per sign-in, Folio handles Gateway's warning about a missing `ibg.xml` in
+the managed settings directory. It selects **Reset Default Settings**, leaves
+**Don't display this message again** unchecked, and presses **No**. This also
+works when Gateway reuses the same process for a later sign-in. An unfamiliar
+dialog or a warning that repeats during the same sign-in still goes to review.
 The known English "Unrecognized Username or Password" error is acknowledged
 automatically when its sole button is `OK`. Folio then requests both credentials
 again, without reusing rejected values from `.env.local` during that Gateway

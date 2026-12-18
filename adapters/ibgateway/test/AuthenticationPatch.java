@@ -85,6 +85,14 @@ public final class AuthenticationPatch {
                 });
                 dialog.pack(); SwingUtilities.invokeLater(() -> dialog.setVisible(true));
             }
+            if (Files.deleteIfExists(directory.resolve("show-native-recovery"))) {
+                // Use Gateway's own recovery dialog after its offline settings model is available.
+                Path profile = Files.createDirectories(directory.resolve("settings/account"));
+                String[] choices = {"ibg.Wed.xml", "ibg.Mon.xml", "Reset Default Settings"};
+                Object result = feature.messages.aP.H.b(null, choices, "File does not exist " + profile.resolve("ibg.xml"));
+                if (!"ibg.xml".equals(result)) throw new IllegalStateException("expected No on recovery dialog");
+                mark("settings-recovered");
+            }
             if (Files.deleteIfExists(directory.resolve("show-recovery"))) {
                 Path profile = Files.createDirectories(directory.resolve("settings/account"));
                 Files.writeString(profile.resolve("ibg.Fri.xml"), "test backup");

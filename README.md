@@ -140,13 +140,12 @@ This also installs `ibkr-tws` in `.venv/bin`. Use `uv run ibkr-tws` from the
 checkout, or add the checkout's `.venv/bin` to your PATH. The CLI calls the
 running HTTP service; it does not create another TWS API session.
 
-The current official client is not available from IBKR as a package index or
-Git dependency. The lockfile therefore pins the exact commit of an automated
-[Git mirror](https://github.com/deepentropy/ibapi/tree/e27eff9c8cd9da7d91ffabaa4db86fec683956e7)
-of IBKR's 10.49.2 release. Its API source was compared with the
-[official download](https://interactivebrokers.github.io/downloads/twsapi_macunix.1049.02.zip):
-the only difference is version-string formatting (`10.49.02` instead of
-`10.49.2`). The old PyPI package named `ibapi` is not used.
+Folio pins the exact commit of a
+[Git mirror](https://github.com/MrLane1979/ibapi/tree/e27eff9c8cd9da7d91ffabaa4db86fec683956e7)
+of IBKR's 10.49.2 release. The original comparison with IBKR's
+`twsapi_macunix.1049.02.zip` found only a version-string formatting difference
+in the API source (`10.49.02` versus `10.49.2`). Keep the Git reference when
+installing to avoid the older `ibapi` package on PyPI.
 
 In TWS, enable socket clients under **Global Configuration > API > Settings**.
 Also enable TWS's **Read-Only API** setting as defense in depth. The default TWS

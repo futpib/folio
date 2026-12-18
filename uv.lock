@@ -525,7 +525,7 @@ wheels = [
 [[package]]
 name = "ibapi"
 version = "10.49.2"
-source = { git = "https://github.com/deepentropy/ibapi.git?rev=e27eff9c8cd9da7d91ffabaa4db86fec683956e7#e27eff9c8cd9da7d91ffabaa4db86fec683956e7" }
+source = { git = "https://github.com/MrLane1979/ibapi.git?rev=e27eff9c8cd9da7d91ffabaa4db86fec683956e7#e27eff9c8cd9da7d91ffabaa4db86fec683956e7" }
 dependencies = [
     { name = "protobuf" },
 ]
@@ -557,7 +557,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=46,<51" },
     { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "httpx", specifier = ">=0.28,<1" },
-    { name = "ibapi", git = "https://github.com/deepentropy/ibapi.git?rev=e27eff9c8cd9da7d91ffabaa4db86fec683956e7" },
+    { name = "ibapi", git = "https://github.com/MrLane1979/ibapi.git?rev=e27eff9c8cd9da7d91ffabaa4db86fec683956e7" },
     { name = "playwright", specifier = ">=1.56,<2" },
     { name = "protobuf", specifier = "==5.29.5" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.3,<9" },
